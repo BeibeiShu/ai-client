@@ -15,3 +15,9 @@ class ProviderRegistry:
         if adapter_class is None:
             raise ValueError(f"Unknown provider type: {config.type!r}")
         return adapter_class(config, credential_resolver)
+
+
+def register_builtin_adapters(registry: ProviderRegistry) -> None:
+    from .azure_foundry import AzureFoundryAdapter
+
+    registry.register(AzureFoundryAdapter.type_name, AzureFoundryAdapter)

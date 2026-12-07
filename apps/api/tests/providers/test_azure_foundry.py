@@ -1,0 +1,407 @@
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.providers import (
+    ChatRequest,
+    EnvCredentialResolver,
+    ErrorEvent,
+    FinishReason,
+    ImagePart,
+    MessageEnd,
+    MessageStart,
+    NeutralMessage,
+    ProviderConfig,
+    ProviderError,
+    ProviderErrorCode,
+    ProviderRegistry,
+    ReasoningSummaryDelta,
+    TextDelta,
+    TextPart,
+    ToolCallArgumentsDelta,
+    ToolCallEnd,
+    ToolCallPart,
+    ToolCallStart,
+    ToolDefinition,
+    ToolResultPart,
+    Usage,
+    UsageEvent,
+)
+from app.providers.azure_foundry import AzureFoundryAdapter
+from app.providers.registry import register_builtin_adapters
+
+_KEY = "private-test-key"
+_FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def build_adapter(monkeypatch):
+    monkeypatch.setenv("TEST_FOUNDRY_KEY", _KEY)
+
+    def build(handler, **extra_config):
+        return AzureFoundryAdapter(
+            ProviderConfig(
+                id="azure",
+                type="azure_foundry",
+                name="Foundry",
+                base_url="https://foundry.example.invalid/openai/v1",
+                credential_ref="TEST_FOUNDRY_KEY",
+                extra_config=extra_config,
+            ),
+            EnvCredentialResolver(),
+            transport=httpx.MockTransport(handler),
+        )
+
+    return build
+
+
+def _request(**kwargs):
+    return ChatRequest(
+        model=kwargs.pop("model", "gpt-6.2-astra-deployment"),
+        messages=kwargs.pop(
+            "messages", [NeutralMessage(role="user", content=[TextPart(text="Hello")])]
+        ),
+        **kwargs,
+    )
+
+
+def _stream(adapter, request=None):
+    async def collect():
+        return [event async for event in adapter.stream_chat(request or _request())]
+
+    return asyncio.run(collect())
+
+
+@pytest.mark.parametrize(
+    ("fixture", "expected"),
+    [
+        (
+            "text",
+            [
+                MessageStart(),
+                TextDelta(delta="Hello"),
+                UsageEvent(
+                    usage=Usage(
+                        input_tokens=12,
+                        output_tokens=8,
+                        cached_tokens=3,
+                        reasoning_tokens=2,
+                    )
+                ),
+                MessageEnd(finish_reason=FinishReason.STOP),
+            ],
+        ),
+        (
+            "reasoning",
+            [
+                MessageStart(),
+                ReasoningSummaryDelta(delta="Checked "),
+                ReasoningSummaryDelta(delta="the request."),
+                TextDelta(delta="Done"),
+                UsageEvent(usage=Usage()),
+                MessageEnd(finish_reason=FinishReason.STOP),
+            ],
+        ),
+        (
+            "tool",
+            [
+                MessageStart(),
+                ToolCallStart(call_id="call_123", name="lookup"),
+                ToolCallArgumentsDelta(call_id="call_123", delta='{"id":'),
+                ToolCallArgumentsDelta(call_id="call_123", delta="7}"),
+                ToolCallEnd(call_id="call_123"),
+                UsageEvent(usage=Usage()),
+                MessageEnd(finish_reason=FinishReason.TOOL_CALLS),
+            ],
+        ),
+    ],
+)
+def test_sse_mapping(build_adapter, fixture, expected):
+    def handler(request):
+        assert request.method == "POST"
+        assert request.url.path == "/openai/v1/responses"
+        assert request.headers["api-key"] == _KEY
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(_FIXTURES / f"azure_{fixture}.sse").read_bytes(),
+        )
+
+    assert _stream(build_adapter(handler)) == expected
+
+
+@pytest.mark.parametrize(
+    ("fixture", "code"),
+    [
+        ("failed", ProviderErrorCode.SERVER),
+        ("incomplete", ProviderErrorCode.UNKNOWN),
+    ],
+)
+def test_terminal_error_events(build_adapter, fixture, code):
+    content = (_FIXTURES / f"azure_{fixture}.sse").read_bytes()
+    events = _stream(
+        build_adapter(lambda request: httpx.Response(200, content=content))
+    )
+    assert isinstance(events[-1], ErrorEvent)
+    assert events[-1].error.code == code
+    assert _KEY not in events[-1].model_dump_json()
+    assert not any(isinstance(event, MessageEnd) for event in events)
+
+
+def test_non_streaming_request_and_tool_round_trip(build_adapter):
+    call = ToolCallPart(call_id="call_1", name="lookup", arguments={"id": 7})
+    request = _request(
+        system_prompt="Be concise",
+        temperature=0.5,
+        top_p=0.9,
+        max_output_tokens=200,
+        reasoning_effort="medium",
+        tools=[
+            ToolDefinition(
+                name="lookup",
+                description="Find an item",
+                parameters={
+                    "type": "object",
+                    "properties": {"id": {"type": "integer"}},
+                },
+            )
+        ],
+        messages=[
+            NeutralMessage(
+                role="user",
+                content=[
+                    TextPart(text="Look this up"),
+                    ImagePart(url="https://example.invalid/image"),
+                ],
+            ),
+            NeutralMessage(role="assistant", content=[TextPart(text="Checking"), call]),
+            NeutralMessage(
+                role="tool", content=[ToolResultPart(call_id="call_1", content="yes")]
+            ),
+        ],
+    )
+
+    def handler(http_request):
+        body = json.loads(http_request.content)
+        assert http_request.headers["api-key"] == _KEY
+        assert http_request.url.path == "/openai/v1/responses"
+        assert body == {
+            "model": request.model,
+            "store": False,
+            "stream": False,
+            "instructions": "Be concise",
+            "max_output_tokens": 200,
+            "reasoning": {"effort": "medium", "summary": "auto"},
+            "tools": [{"type": "function", **request.tools[0].model_dump()}],
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "Look this up"},
+                        {
+                            "type": "input_image",
+                            "detail": "auto",
+                            "image_url": "https://example.invalid/image",
+                        },
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Checking"}],
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "lookup",
+                    "arguments": '{"id": 7}',
+                },
+                {"type": "function_call_output", "call_id": "call_1", "output": "yes"},
+            ],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": "Next"}],
+                    },
+                    body["input"][2],
+                ],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 6,
+                    "output_tokens_details": {"reasoning_tokens": 4},
+                },
+            },
+        )
+
+    response = asyncio.run(build_adapter(handler).chat(request))
+    assert response.message.content == [TextPart(text="Next"), call]
+    assert response.finish_reason == FinishReason.TOOL_CALLS
+    assert response.usage == Usage(input_tokens=10, output_tokens=6, reasoning_tokens=4)
+
+
+@pytest.mark.parametrize(
+    ("reason", "finish"),
+    [
+        ("max_output_tokens", FinishReason.LENGTH),
+        ("content_filter", FinishReason.CONTENT_FILTER),
+    ],
+)
+def test_non_streaming_incomplete(build_adapter, reason, finish):
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "status": "incomplete",
+                "incomplete_details": {"reason": reason},
+            },
+        )
+
+    assert asyncio.run(build_adapter(handler).chat(_request())).finish_reason == finish
+
+
+def test_text_model_drops_unsupported_fields(build_adapter):
+    def handler(request):
+        assert json.loads(request.content) == {
+            "model": "unknown-deployment",
+            "store": False,
+            "stream": False,
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}
+            ],
+            "temperature": 0.2,
+            "top_p": 0.8,
+        }
+        return httpx.Response(200, json={"status": "completed", "output": []})
+
+    request = _request(
+        model="unknown-deployment",
+        temperature=0.2,
+        top_p=0.8,
+        reasoning_effort="low",
+        tools=[
+            ToolDefinition(name="lookup", description="Find an item", parameters={})
+        ],
+        messages=[
+            NeutralMessage(
+                role="user",
+                content=[
+                    TextPart(text="Hi"),
+                    ImagePart(file_id="image-1"),
+                ],
+            )
+        ],
+    )
+    assert (
+        asyncio.run(build_adapter(handler).chat(request)).finish_reason
+        == FinishReason.STOP
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "wording", "code", "retryable"),
+    [
+        (401, "", ProviderErrorCode.AUTH, False),
+        (403, "", ProviderErrorCode.AUTH, False),
+        (429, "", ProviderErrorCode.RATE_LIMIT, True),
+        (
+            400,
+            "maximum context length exceeded",
+            ProviderErrorCode.CONTEXT_LENGTH,
+            False,
+        ),
+        (400, "blocked by content filter", ProviderErrorCode.CONTENT_FILTER, False),
+        (404, "", ProviderErrorCode.INVALID_REQUEST, False),
+        (500, "", ProviderErrorCode.SERVER, True),
+    ],
+)
+def test_http_error_mapping(build_adapter, status, wording, code, retryable):
+    def handler(request):
+        return httpx.Response(
+            status,
+            headers={"retry-after": "2"},
+            json={"error": {"message": f"{wording} {_KEY}", "api-key": _KEY}},
+        )
+
+    adapter = build_adapter(handler)
+    with pytest.raises(ProviderError) as raised:
+        asyncio.run(adapter.chat(_request()))
+    error = raised.value
+    assert error.code == code
+    assert error.retryable is retryable
+    assert error.retry_after_seconds == (2 if status == 429 else None)
+    assert error.raw == {"status_code": status}
+    assert _KEY not in str(error)
+    assert _KEY not in repr(error)
+    assert error.__context__ is None
+    events = _stream(adapter)
+    assert events == [ErrorEvent(error=error)]
+    assert _KEY not in events[0].model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("exception_type", "code"),
+    [
+        (httpx.ReadTimeout, ProviderErrorCode.TIMEOUT),
+        (httpx.ConnectError, ProviderErrorCode.NETWORK),
+    ],
+)
+def test_transport_errors_hide_credentials(build_adapter, exception_type, code):
+    def handler(request):
+        assert request.extensions["timeout"]["connect"] == 10
+        assert request.extensions["timeout"]["read"] == 75
+        raise exception_type(_KEY, request=request)
+
+    adapter = build_adapter(handler, read_timeout=75)
+    with pytest.raises(ProviderError) as raised:
+        asyncio.run(adapter.chat(_request()))
+    error = raised.value
+    assert error.code == code
+    assert error.retryable
+    assert error.__context__ is None
+    assert _KEY not in repr(error)
+    assert _KEY not in repr(adapter)
+
+
+def test_list_models_is_offline(build_adapter):
+    def forbid_request(request):
+        pytest.fail("Listing deployments must not make a request")
+
+    adapter = build_adapter(
+        forbid_request,
+        deployments=[
+            "gpt-6.2-astra-main",
+            {"name": "another-deployment", "display_name": "Another"},
+        ],
+    )
+    first, second = asyncio.run(adapter.list_models())
+    assert first.id == first.display_name == "gpt-6.2-astra-main"
+    assert first.capabilities.model_dump() == {
+        "vision": True,
+        "tools": True,
+        "reasoning": True,
+        "structured_output": True,
+        "streaming": True,
+        "context_window": 1050000,
+        "max_output_tokens": 128000,
+    }
+    assert second.id == "another-deployment"
+    assert second.display_name == "Another"
+    assert not second.capabilities.tools
+
+
+def test_builtin_registration():
+    registry = ProviderRegistry()
+    register_builtin_adapters(registry)
+    adapter = registry.create(
+        ProviderConfig(id="azure", type="azure_foundry", name="Foundry"),
+        EnvCredentialResolver(),
+    )
+    assert isinstance(adapter, AzureFoundryAdapter)

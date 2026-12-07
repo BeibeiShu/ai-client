@@ -5,6 +5,15 @@ from .types import ModelCapabilities
 # Editable entries for local deployment prefixes. Add verified capabilities here.
 _BUILTIN_CAPABILITIES = {
     "text-only-": ModelCapabilities(),
+    "gpt-6.2-astra": ModelCapabilities(
+        vision=True,
+        tools=True,
+        reasoning=True,
+        streaming=True,
+        structured_output=True,
+        context_window=1050000,
+        max_output_tokens=128000,
+    ),
 }
 
 

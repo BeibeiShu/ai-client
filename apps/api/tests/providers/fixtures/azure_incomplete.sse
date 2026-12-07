@@ -1,0 +1,9 @@
+event: response.created
+data: {}
+
+event: response.output_text.delta
+data: {"delta":"Partial"}
+
+event: response.incomplete
+data: {"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}
+

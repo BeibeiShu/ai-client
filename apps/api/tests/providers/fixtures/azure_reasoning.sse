@@ -1,0 +1,15 @@
+event: response.created
+data: {}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":"Checked "}
+
+event: response.reasoning_summary_text.delta
+data: {"delta":"the request."}
+
+event: response.output_text.delta
+data: {"delta":"Done"}
+
+event: response.completed
+data: {"response":{"status":"completed"}}
+

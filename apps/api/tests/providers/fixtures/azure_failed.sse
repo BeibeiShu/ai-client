@@ -1,0 +1,6 @@
+event: response.created
+data: {}
+
+event: response.failed
+data: {"response":{"status":"failed","error":{"code":"server_error","message":"private-test-key"}}}
+
