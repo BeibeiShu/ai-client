@@ -5,6 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     database_url: str
+    enable_api_docs: bool = True
     default_user_email: str = "dev@example.test"
     azure_foundry_base_url: str | None = None
 
