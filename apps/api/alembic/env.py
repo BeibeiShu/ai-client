@@ -4,7 +4,7 @@ from alembic import context
 from app.core.config import Settings
 from app.db.models import Base
 
-database_url = Settings().database_url
+database_url = context.config.attributes.get("database_url") or Settings().database_url
 
 if context.is_offline_mode():
     context.configure(url=database_url, target_metadata=Base.metadata, literal_binds=True)
