@@ -226,6 +226,36 @@ DOCUMENT_TOOL = ToolDefinition(
 )
 
 
+non_presentation_parameters = DocumentRequest.model_json_schema()
+for field in ("slides", "backgrounds"):
+    del non_presentation_parameters["properties"][field]
+for definition in ("Slide", "SlideSection", "SlideBackground"):
+    del non_presentation_parameters["$defs"][definition]
+non_presentation_parameters["properties"]["filename"]["description"] = (
+    "A supported filename other than a PowerPoint presentation."
+)
+non_presentation_extensions = "|".join(
+    "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in extension)
+    for extension in sorted(FORMATS)
+    if extension != "pptx"
+)
+non_presentation_parameters["properties"]["filename"]["pattern"] = (
+    rf"^.+\.({non_presentation_extensions})$"
+)
+
+
+NON_PRESENTATION_DOCUMENT_TOOL = ToolDefinition(
+    name=DOCUMENT_TOOL.name,
+    description=(
+        "Create a requested downloadable text, spreadsheet, chart, Word, or PDF file, or derive a file "
+        "from eligible attachment IDs. Use text for written content, rows for tables, and points for charts. "
+        "Use edit with one source, merge for PDFs, split for PDF page selections, or extract/OCR to TXT. "
+        "Page numbers start at one. For Word and PDF, put the title on the first line."
+    ),
+    parameters=non_presentation_parameters,
+)
+
+
 def available_file():
     return or_(File.expires_at.is_(None), File.expires_at > func.now())
 

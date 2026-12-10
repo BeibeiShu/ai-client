@@ -52,10 +52,42 @@ from app.providers.types import (
 )
 from app.services import chat as chat_service
 from app.services import images as image_service
-from app.services.chat import ChatBody, ChatStreamResponse
+from app.services.chat import PRESENTATION_REQUEST, ChatBody, ChatStreamResponse
+from app.services.documents import DOCUMENT_TOOL, NON_PRESENTATION_DOCUMENT_TOOL
 from app.services.images import image_requests
 
 CONVERSATIONS = "/api/v1/conversations"
+
+
+@pytest.mark.parametrize(("prompt", "expected"), [
+    ("Create a PPTX from these notes", True),
+    ("\u8bf7\u5e2e\u6211\u751f\u6210\u4e00\u4efd\u300aCodex \u5b89\u88c5\u300b\u6f14\u793a\u6587\u7a3f PPT", True),
+    ("\u8bf7\u5e2e\u6211\u5199\u751f\u6210PPT\u7684\u811a\u672c", False),
+    ('from pptx import Presentation\nPresentation().save("deck.pptx")', False),
+    ("Could you edit the slide deck?", True),
+    ("\u8bf7\u5e2e\u6211\u5236\u4f5cPPT", True),
+    ("How do I create a PPTX in Python?", False),
+    ("Review this presentation architecture", False),
+    ("Create a Python script to generate a PPTX", False),
+    ("Edit this PPTX generator", False),
+    ("Edit this code to fix slide rendering", False),
+    ("The background image is missing", False),
+    ("```python\ncreate_pptx()\n```", False),
+])
+def test_explicit_presentation_intent(prompt, expected):
+    assert bool(PRESENTATION_REQUEST.match(prompt)) is expected
+
+
+def test_regular_document_tool_omits_presentation_fields():
+    import re
+
+    properties = NON_PRESENTATION_DOCUMENT_TOOL.parameters["properties"]
+    assert {"text", "rows", "points"} <= properties.keys()
+    assert {"slides", "backgrounds"}.isdisjoint(properties)
+    assert {"slides", "backgrounds"} <= DOCUMENT_TOOL.parameters["properties"].keys()
+    pattern = properties["filename"]["pattern"]
+    assert re.fullmatch(pattern, "notes.docx")
+    assert re.fullmatch(pattern, "deck.PpTx") is None
 
 
 @pytest.mark.parametrize(("host", "search_enabled"), [
@@ -977,6 +1009,11 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
     async def scripted(self, request):
         prompt = request.messages[-1].content[0].text
         name = "document_file"
+        if prompt == "Explain this CSS: body { background: red; }":
+            assert request.required_tool is None
+            yield TextDelta(delta="Sets the background color.")
+            yield MessageEnd(finish_reason=FinishReason.STOP)
+            return
         if prompt == "Create a PPTX with the image as a background":
             assert request.required_tool == name
             args = {
@@ -986,6 +1023,11 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
             }
         elif prompt == "Generate an image":
             name, args = "generate_image", {"prompt": "A fjord under the aurora"}
+        elif prompt == "Revise it":
+            assert request.required_tool is None
+            yield TextDelta(delta="What would you like to revise?")
+            yield MessageEnd(finish_reason=FinishReason.STOP)
+            return
         else:
             context = [part.text for message in request.messages for part in message.content if hasattr(part, "text")]
             system_context = "\n".join(
@@ -1004,22 +1046,18 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
                 (1, ids["deck"], "historical assistant"),
                 (2, ids["generated"], "historical assistant"),
             ]
-            if prompt == "\u521a\u624d\u7684\u56fe\u7247\u6ca1\u6709\u52a0\u5165":
+            if prompt == "Use the uploaded image":
                 assert [(item["source_index"], item["file_id"], item["origin"]) for item in manifest][3:] == [
                     (3, current, "current user"),
                 ]
-            if prompt == "Revise it":
-                yield TextDelta(delta="Slide outline")
-                args = {"operation": "create", "filename": "Slide_Text.txt", "text": "Slide outline"}
-            else:
-                args = {
-                    "operation": "edit", "filename": "fjord-with-photos.pptx", "source_ids": [ids["deck"]],
-                    "style": {"density": "compact"},
-                    "backgrounds": [
-                        {"image_id": ids["generated"], "pages": [1], "overlay": "dark"},
-                        {"image_id": current if prompt == "\u521a\u624d\u7684\u56fe\u7247\u6ca1\u6709\u52a0\u5165" else unrelated, "pages": [2]},
-                    ],
-                }
+            args = {
+                "operation": "edit", "filename": "fjord-with-photos.pptx", "source_ids": [ids["deck"]],
+                "style": {"density": "compact"},
+                "backgrounds": [
+                    {"image_id": ids["generated"], "pages": [1], "overlay": "dark"},
+                    {"image_id": current if prompt == "Use the uploaded image" else unrelated, "pages": [2]},
+                ],
+            }
         assert any(tool.name == name for tool in request.tools)
         yield ToolCallStart(call_id="tool", name=name)
         yield ToolCallArgumentsDelta(call_id="tool", delta=json.dumps(args))
@@ -1040,6 +1078,9 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
             sleep(0.04)
         pytest.fail("The chat artifact did not finish.")
 
+    response = post_chat(client, conversation, "Explain this CSS: body { background: red; }")
+    assert "Sets the background color." in response.text
+
     deck = artifact("Create a PPTX with the image as a background", "file", file_ids=[attached])
     assert deck["data"]["status"] == "completed"
     ids["deck"] = deck["file_id"]
@@ -1049,7 +1090,7 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
     generated = artifact("Generate an image", "image")
     assert generated["data"]["status"] == "completed"
     ids["generated"] = generated["file_id"]
-    edited = artifact("\u521a\u624d\u7684\u56fe\u7247\u6ca1\u6709\u52a0\u5165", "file", file_ids=[current])
+    edited = artifact("Use the uploaded image", "file", file_ids=[current])
     assert edited["data"]["status"] == "completed" and edited["file_id"] != ids["deck"]
     download = client.get(f"/api/v1/files/{edited['file_id']}/content")
     assert download.status_code == 200
@@ -1061,10 +1102,9 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
         background_blobs.append(slide.part.related_part(blip.rEmbed).blob)
     assert background_blobs[0] != background_blobs[1]
 
-    rejected = artifact("Use an unrelated background", "file")
+    rejected = artifact("Change the background on slide 2", "file")
     assert rejected["data"]["status"] == "failed"
     assert "available attachment" in rejected["data"]["error"]
 
     response = post_chat(client, conversation, "Revise it")
-    assert "Slide outline" not in response.text and "Slide_Text.txt" not in response.text
-    assert "provider request failed" in response.text
+    assert "What would you like to revise?" in response.text

@@ -65,6 +65,7 @@ from app.services.documents import (
     BACKGROUND_IMAGE_FORMATS,
     DOCUMENT_TOOL,
     MAX_FILE_BYTES,
+    NON_PRESENTATION_DOCUMENT_TOOL,
     SOURCE_FORMATS,
     DocumentRequest,
     available_file,
@@ -86,11 +87,27 @@ from app.services.sync import SyncBroadcaster
 PING_INTERVAL = 15
 logger = getLogger(__name__)
 PRESENTATION_REQUEST = re.compile(
-    r"\b(?:pptx?|power\s*point|presentation|slide\s+deck|slides?|backgrounds?)\b", re.IGNORECASE,
+    r"^\s*(?:(?:please|(?:can|could|would) you|help me)[ \t]+)*"
+    r"(?:create|generate|make|build|prepare|produce|edit|revise|modify|update|convert)\b"
+    r"[ \t]+(?:(?:a|an|the|this|my|our|new|existing)[ \t]+)*"
+    r"(?:pptx?|power[ \t]*point|presentation|slide[ \t]+deck|slides?)\b"
+    r"(?![ \t]+(?:code|script|parser|generator|library|function|tests?)\b)"
+    r"|^\s*(?:(?:\u8bf7|\u5e2e\u6211|\u80fd\u5426)[ \t]*)*"
+    r"(?:\u751f\u6210|\u5236\u4f5c|\u505a|\u521b\u5efa|\u4fee\u6539|\u7f16\u8f91|\u66f4\u65b0)"
+    r"[ \t]*(?:(?:\u4e00\u4efd|\u4e00\u4e2a|\u4e00\u5957|\u8fd9\u4efd|\u8be5)[ \t]*)?"
+    r"(?:\u300a[^\u300b\r\n]+\u300b[ \t]*)?"
+    r"(?:pptx?(?![a-z0-9_])|\u6f14\u793a\u6587\u7a3f|\u5e7b\u706f\u7247)"
+    r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))",
+    re.IGNORECASE,
 )
 
-PRESENTATION_FOLLOW_UP = re.compile(
-    r"\b(?:edit|revise|modify|add|missing|last two)\b|\u521a\u624d\u7684\u56fe\u7247|\u56fe\u7247\u6ca1\u6709\u52a0\u5165|\u80cc\u666f\u56fe|\u4fee\u6539|\u6700\u540e\u4e24\u9875|\u52a0\u56fe|\u56fe\u7247\u6ca1\u52a0",
+
+PRESENTATION_EDIT_REFERENCE = re.compile(
+    r"\u7b2c\s*[0-9\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e]+\s*\u9875|"
+    r"\u80cc\u666f|\u5b57\u4f53|\u914d\u8272|"
+    r"(?:\u5220|\u6539|\u79fb|\u589e|\u6362)[^\n]{0,8}\u9875|"
+    r"\b(?:slide\s+\d+|backgrounds?|fonts?|colou?r schemes?)\b|"
+    r"\b(?:remove|delete|reorder|add|change)\b[^\n]{0,30}\bslides?\b",
     re.IGNORECASE,
 )
 
@@ -132,6 +149,7 @@ class Turn:
     reasoning: list[str] = field(default_factory=list)
     usage: Usage | None = None
     document_source_ids: set[UUID] = field(default_factory=set)
+    presentation_edit_source_id: UUID | None = None
     document_image_ids: set[UUID] = field(default_factory=set)
     supports_tools: bool = False
     started: float = field(default_factory=monotonic)
@@ -309,10 +327,16 @@ async def build_request(
         if file is not None and part.message_id not in user_messages
         and SOURCE_FORMATS.get(file.mime_type) == "pptx"
     ), None)
-    presentation_request = bool(
-        PRESENTATION_REQUEST.search(user_text)
-        or (latest_deck is not None and PRESENTATION_FOLLOW_UP.search(user_text))
-    )
+    presentation_request = bool(PRESENTATION_REQUEST.match(user_text))
+    if not presentation_request and latest_deck is not None:
+        current_image = any(
+            part.message_id == turn.user_message_id and file is not None
+            and file.mime_type in BACKGROUND_IMAGE_FORMATS and 0 < file.size_bytes <= MAX_FILE_BYTES
+            for part, file, _ in parts
+        )
+        if current_image or PRESENTATION_EDIT_REFERENCE.search(user_text):
+            presentation_request = True
+            turn.presentation_edit_source_id = latest_deck.id
     attachment_manifest = {}
     if presentation_request:
         for part, file, _ in parts:
@@ -336,7 +360,7 @@ async def build_request(
     for part, file, extracted in parts:
         reusable = "_document_recipe" in part.data
         if (
-            (turn.supports_tools or presentation_request)
+            presentation_request
             and file is not None and file.mime_type in BACKGROUND_IMAGE_FORMATS
             and 0 < file.size_bytes <= MAX_FILE_BYTES
         ):
@@ -369,6 +393,12 @@ async def build_request(
         for message in eligible if content[message.id]
     ]
     system_prompt = (
+        "Lead with the direct answer, then give the key reasons or actionable steps and relevant pitfalls. "
+        "For code questions, identify relevant edge cases, failure modes, and opportunities to improve the code. "
+        "For pasted code, explanations, debugging, and architecture reviews, provide structured text and "
+        "actionable guidance. Use artifact tools when the user requests an artifact. "
+        "Generate or edit PowerPoint files only for explicit presentation requests. "
+        "Never generate an HTML file as a substitute for a presentation. "
         "Prefer short sections and lists for readability on narrow screens. "
         "Use tables when they clarify a comparison, and keep them compact with few columns.\n\n"
         "Write LaTeX math with $...$ for inline formulas and $$...$$ for display formulas. "
@@ -428,7 +458,12 @@ async def build_request(
     if link_instructions:
         system_prompt += f"\n\n{link_instructions}"
         messages[-1].content.append(TextPart(text=web_sources))
-    tools = [DOCUMENT_TOOL] if settings is not None and (turn.supports_tools or presentation_request) else []
+    tools = []
+    if settings is not None:
+        if presentation_request:
+            tools.append(DOCUMENT_TOOL)
+        elif turn.supports_tools:
+            tools.append(NON_PRESENTATION_DOCUMENT_TOOL)
     if presentation_request:
         system_prompt += (
             "\n\nThe current user request concerns a PowerPoint presentation. You MUST call document_file "
@@ -580,8 +615,15 @@ async def stream_turn(
                         try:
                             if tool_name == DOCUMENT_TOOL.name:
                                 options = DocumentRequest.model_validate_json(raw_arguments)
-                                if requires_pptx and options.format != "pptx":
+                                if (options.format == "pptx") != requires_pptx:
                                     continue
+                                if turn.presentation_edit_source_id is not None:
+                                    options = DocumentRequest.model_validate(
+                                        options.model_dump() | {
+                                            "operation": "edit",
+                                            "source_ids": [turn.presentation_edit_source_id],
+                                        }
+                                    )
                                 part_type = "file"
                                 metadata = {"filename": options.filename, "generated": True}
                             else:
