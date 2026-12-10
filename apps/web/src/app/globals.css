@@ -1,0 +1,265 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  color-scheme: light;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+html.dark {
+  color-scheme: dark;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+.chat-markdown :where(a[href]) {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.chat-markdown :where(a[href]:hover) { text-decoration-thickness: 2px; }
+.chat-markdown :where(h1, h2, h3, h4) { font-weight: 650; }
+.chat-markdown :where(h1) { font-size: 1.4em; }
+.chat-markdown :where(h2) { font-size: 1.2em; }
+.chat-markdown :where(ul, ol) { padding-inline-start: 1.5rem; }
+.chat-markdown :where(ul) { list-style: disc; }
+.chat-markdown :where(ol) { list-style: decimal; }
+.chat-markdown :where(blockquote) { border-inline-start: 3px solid var(--border); padding-inline-start: 1rem; }
+.chat-markdown :where(th, td) {
+  min-width: 7rem;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.65rem;
+}
+.chat-markdown :where(th, :not(pre) > code) { background: var(--muted); }
+.chat-markdown :where(:not(pre) > code) { border-radius: 0.25rem; padding: 0.1rem 0.25rem; }
+.chat-markdown .katex {
+  letter-spacing: normal;
+  overflow-wrap: normal;
+}
+
+.chat-markdown .katex-display {
+  overflow-x: auto;
+}
+
+.chat-markdown .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+  padding-block: 0.25em;
+}
+
+.chat-code-block {
+  --code-background: var(--muted);
+}
+
+.chat-code-block pre {
+  background: var(--code-background);
+  line-height: 1.5rem;
+}
+
+.chat-markdown .chat-code-block pre > .hljs {
+  background: transparent;
+  padding: 0;
+}
+
+.chat-code-collapsed {
+  max-height: calc(15 * 1.5rem + 0.75rem);
+  padding-bottom: 0;
+  overflow-y: hidden;
+}
+
+.chat-code-fade {
+  background: linear-gradient(to bottom, transparent, var(--code-background));
+}
+
+@media screen {
+  html.dark .chat-code-block {
+    --code-background: #0d1117;
+  }
+}
+
+/* Syntax colors from the Highlight.js GitHub Dark theme. */
+@media screen {
+  html.dark .chat-markdown {
+    :is(.hljs) { color: #c9d1d9; }
+    :is(.hljs-doctag, .hljs-keyword, .hljs-meta .hljs-keyword, .hljs-template-tag, .hljs-template-variable, .hljs-type, .hljs-variable.language_) { color: #ff7b72; }
+    :is(.hljs-title, .hljs-title.class_, .hljs-title.class_.inherited__, .hljs-title.function_) { color: #d2a8ff; }
+    :is(.hljs-attr, .hljs-attribute, .hljs-literal, .hljs-meta, .hljs-number, .hljs-operator, .hljs-variable, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id) { color: #79c0ff; }
+    :is(.hljs-regexp, .hljs-string, .hljs-meta .hljs-string) { color: #a5d6ff; }
+    :is(.hljs-built_in, .hljs-symbol) { color: #ffa657; }
+    :is(.hljs-comment, .hljs-code, .hljs-formula) { color: #8b949e; }
+    :is(.hljs-name, .hljs-quote, .hljs-selector-tag, .hljs-selector-pseudo) { color: #7ee787; }
+    :is(.hljs-subst) { color: #c9d1d9; }
+    :is(.hljs-section) { color: #1f6feb; }
+    :is(.hljs-bullet) { color: #f2cc60; }
+    :is(.hljs-emphasis) { color: #c9d1d9; }
+    :is(.hljs-strong) { color: #c9d1d9; }
+    :is(.hljs-addition) { color: #aff5b4; background-color: #033a16; }
+    :is(.hljs-deletion) { color: #ffdcd7; background-color: #67060c; }
+  }
+}
+
+@media print {
+  html,
+  body,
+  .chat-print-layout {
+    display: block;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  html,
+  body {
+    color-scheme: light !important;
+    background: #fff;
+    color: #111;
+  }
+
+  .chat-print-layout * {
+    background: transparent;
+    color: #111;
+    border-color: #bbb;
+  }
+
+  .chat-markdown :is(.overflow-x-auto, .overflow-hidden, .katex-display) {
+    overflow: visible;
+  }
+
+  .chat-markdown :where(th, td) { min-width: 0; }
+
+  .chat-markdown :is(pre, table, blockquote) {
+    break-inside: avoid;
+  }
+
+  .chat-markdown .chat-code-block pre {
+    max-height: none;
+    padding-bottom: 0.75rem;
+    overflow: visible;
+    background: transparent;
+    break-inside: auto;
+  }
+
+  .chat-markdown pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}

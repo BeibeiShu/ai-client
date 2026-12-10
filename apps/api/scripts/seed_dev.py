@@ -1,4 +1,4 @@
-"""Create the default development user and Azure Foundry deployment."""
+"""Create the default development user and Azure Foundry deployments."""
 
 import asyncio
 
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.db.models import AIModel, Provider, User
 from app.db.session import session_factory
+from app.providers.capabilities import get_builtin_capabilities
 
 
 async def seed(session: AsyncSession, *, email: str, base_url: str) -> None:
@@ -33,24 +34,36 @@ async def seed(session: AsyncSession, *, email: str, base_url: str) -> None:
         provider.credential_ref = "AZURE_FOUNDRY_API_KEY"
         config = provider.extra_config or {}
         deployments = list(config.get("deployments", []))
-        if not any(
-            (item if isinstance(item, str) else item.get("name")) == "gpt-6.2-astra"
-            for item in deployments
-        ):
-            deployments.append("gpt-6.2-astra")
-        provider.extra_config = {**config, "deployments": deployments}
+        deployment_names = {
+            item if isinstance(item, str) else item.get("name") for item in deployments
+        }
         await session.flush()
-        model = await session.scalar(
-            select(AIModel)
-            .where(AIModel.provider_id == provider.id, AIModel.deployment_name == "gpt-6.2-astra")
-            .order_by(AIModel.id)
-        )
-        if model is None:
-            session.add(AIModel(
-                provider_id=provider.id,
-                display_name="GPT-6.2 Astra",
-                deployment_name="gpt-6.2-astra",
-            ))
+        for deployment_name, display_name in (
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
+            ("gpt-6.2-sol", "GPT-6.2 Sol"),
+        ):
+            if deployment_name not in deployment_names:
+                deployments.append(deployment_name)
+            model = await session.scalar(
+                select(AIModel)
+                .where(
+                    AIModel.provider_id == provider.id, AIModel.deployment_name == deployment_name
+                )
+                .order_by(AIModel.id)
+            )
+            if model is None:
+                model = AIModel(
+                    provider_id=provider.id,
+                    display_name=display_name,
+                    deployment_name=deployment_name,
+                    capabilities={},
+                )
+                session.add(model)
+            model.capabilities = {
+                **model.capabilities,
+                "vision": get_builtin_capabilities(deployment_name).vision,
+            }
+        provider.extra_config = {**config, "deployments": deployments}
 
 
 async def main() -> None:

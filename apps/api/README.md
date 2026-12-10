@@ -45,9 +45,30 @@ pointing to the development database, run:
 ```sh
 alembic upgrade head
 python -m scripts.seed_dev
-uvicorn app.main:app --reload
+uvicorn app.main:app --host 0.0.0.0 --reload
 ```
 
 The seed creates the default user (`dev@example.test` unless overridden by
 `DEFAULT_USER_EMAIL`) and the Azure AI Foundry provider and model. The server
 listens at `http://127.0.0.1:8000`.
+
+## Streaming chat
+
+Send a `POST /api/v1/conversations/{conversation_id}/chat` with a non-empty
+`content` string. You can also pass `parent_message_id`, `model_id`, and
+`reasoning_effort` (`low`, `medium`, or `high`). The response uses
+`text/event-stream`.
+
+- `message_start` provides the new `user_message_id` and `assistant_message_id`.
+- `text_delta` appends assistant text.
+- `reasoning_summary_delta` appends reasoning summary text.
+- `usage` reports token counts.
+- `message_end` reports the finish reason after the turn is saved.
+- `error` reports a failed turn.
+- `: ping` is a keep-alive comment sent after 15 seconds without an event.
+
+```bash
+curl -N -X POST 'http://localhost:8000/api/v1/conversations/CONVERSATION_ID/chat' \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"Hello"}'
+```

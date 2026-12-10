@@ -5,6 +5,9 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic_settings import DotEnvSettingsSource
+
+from app.core.config import Settings
 
 from .errors import ProviderError, ProviderErrorCode
 from .types import ChatRequest, ChatResponse, ModelCapabilities, ModelInfo, StreamEvent
@@ -28,6 +31,9 @@ class CredentialResolver(Protocol):
 class EnvCredentialResolver:
     def resolve(self, credential_ref: str) -> str:
         credential = os.environ.get(credential_ref)
+        if credential is None:
+            dotenv = DotEnvSettingsSource(Settings, case_sensitive=True)
+            credential = dotenv.env_vars.get(credential_ref)
         if not credential:
             raise ProviderError(ProviderErrorCode.AUTH, "Provider credential is missing")
         return credential

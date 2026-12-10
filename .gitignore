@@ -1,3 +1,4 @@
+# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -6,9 +7,37 @@ __pycache__/
 .ruff_cache/
 build/
 dist/
+
+# JavaScript
 node_modules/
 .next/
 coverage/
-.env
-.env.*
+
+# Environment and secrets
+.env*
+**/.env*
 !.env.example
+!**/.env.example
+
+# Databases and runtime data
+*.db
+*.sqlite
+*.sqlite3
+**/data/
+**/logs/
+**/uploads/
+
+# Logs and backups
+*.log
+*.bak
+*.backup
+*.old
+*~
+backup/
+backups/
+**/backup/
+**/backups/
+
+# Local configuration
+.codex/
+.local-https/

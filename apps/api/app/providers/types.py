@@ -57,6 +57,7 @@ class ToolDefinition(BaseModel):
     name: str
     description: str
     parameters: dict[str, Any]
+    strict: bool | None = None
 
 
 class ChatRequest(BaseModel):
@@ -68,6 +69,8 @@ class ChatRequest(BaseModel):
     max_output_tokens: int | None = None
     reasoning_effort: Literal["low", "medium", "high"] | None = None
     tools: list[ToolDefinition] | None = None
+    required_tool: str | None = None
+    web_search: bool = False
 
 
 class Usage(BaseModel):
@@ -90,6 +93,7 @@ class ChatResponse(BaseModel):
     message: NeutralMessage
     usage: Usage
     finish_reason: FinishReason
+    citations: list[dict[str, str]] = Field(default_factory=list)
 
 
 class MessageStart(BaseModel):
@@ -133,6 +137,11 @@ class MessageEnd(BaseModel):
     finish_reason: FinishReason
 
 
+class CitationsEvent(BaseModel):
+    type: Literal["citations"] = "citations"
+    citations: list[dict[str, str]]
+
+
 class ErrorEvent(BaseModel):
     type: Literal["error"] = "error"
     error: ProviderError
@@ -140,7 +149,7 @@ class ErrorEvent(BaseModel):
 
 StreamEvent = Annotated[
     MessageStart | TextDelta | ReasoningSummaryDelta | ToolCallStart
-    | ToolCallArgumentsDelta | ToolCallEnd | UsageEvent | MessageEnd | ErrorEvent,
+    | ToolCallArgumentsDelta | ToolCallEnd | UsageEvent | CitationsEvent | MessageEnd | ErrorEvent,
     Field(discriminator="type"),
 ]
 
@@ -149,6 +158,7 @@ class ModelCapabilities(BaseModel):
     vision: bool = False
     tools: bool = False
     reasoning: bool = False
+    reasoning_efforts: list[str] = Field(default_factory=list)
     structured_output: bool = False
     streaming: bool = True
     context_window: int | None = None

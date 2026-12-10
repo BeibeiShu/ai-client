@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -13,6 +14,7 @@ from .errors import ProviderError, ProviderErrorCode
 from .types import (
     ChatRequest,
     ChatResponse,
+    CitationsEvent,
     ContentPart,
     ErrorEvent,
     FilePart,
@@ -35,6 +37,8 @@ from .types import (
     Usage,
     UsageEvent,
 )
+
+_WEB_SEARCH_ENDPOINT = "https://uit-openai.services.ai.azure.com/openai/v1"
 
 _PAYLOAD_ERRORS = {
     ProviderErrorCode.CONTEXT_LENGTH: "The deployment context limit was exceeded",
@@ -129,6 +133,37 @@ def _usage(response: dict[str, Any]) -> Usage:
     )
 
 
+def _url_citations(response: dict[str, Any]) -> list[dict[str, str]]:
+    citations, seen = [], set()
+    for item in response.get("output", []):
+        if item.get("type") != "message":
+            continue
+        for part in item.get("content", []):
+            if part.get("type") != "output_text":
+                continue
+            for annotation in part.get("annotations") or ():
+                if annotation.get("type") != "url_citation":
+                    continue
+                url, title = annotation.get("url"), annotation.get("title")
+                if (
+                    not isinstance(url, str)
+                    or url in seen
+                    or any(char.isspace() or ord(char) < 32 for char in url)
+                    or not isinstance(title, str)
+                    or not title.strip()
+                ):
+                    continue
+                try:
+                    parsed = urlsplit(url)
+                    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                        continue
+                except ValueError:
+                    continue
+                seen.add(url)
+                citations.append({"title": title, "url": url})
+    return citations
+
+
 def _finish_reason(response: dict[str, Any], tool_called: bool = False) -> FinishReason:
     reason = (response.get("incomplete_details") or {}).get("reason")
     if reason == "max_output_tokens":
@@ -215,6 +250,34 @@ class AzureFoundryAdapter(ProviderAdapter):
             )
         return models
 
+    async def embed(self, deployment: str, texts: list[str]) -> list[list[float]]:
+        vectors = []
+        try:
+            async with self._client() as client:
+                for start in range(0, len(texts), 64):
+                    batch = texts[start:start + 64]
+                    response = await client.post("embeddings", json={
+                        "model": deployment, "input": batch, "encoding_format": "float",
+                    })
+                    error = await self._http_error(response)
+                    if error is not None:
+                        raise error
+                    rows = sorted(response.json()["data"], key=lambda row: row["index"])
+                    if [row["index"] for row in rows] != list(range(len(batch))):
+                        raise ValueError("Invalid embedding indices")
+                    for row in rows:
+                        vector = row["embedding"]
+                        if (
+                            len(vector) != 1536
+                            or any(type(value) not in (float, int) or not math.isfinite(value) for value in vector)
+                            or not any(vector)
+                        ):
+                            raise ValueError("Invalid embedding vector")
+                        vectors.append(vector)
+        except (httpx.HTTPError, httpx.InvalidURL, KeyError, TypeError, ValueError, OverflowError):
+            raise ProviderError(ProviderErrorCode.UNKNOWN, "The embedding request failed.") from None
+        return vectors
+
     def _request_body(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
         capabilities = self.get_capabilities(request.model)
         items = []
@@ -271,22 +334,29 @@ class AzureFoundryAdapter(ProviderAdapter):
             body["instructions"] = request.system_prompt
         if request.max_output_tokens is not None:
             body["max_output_tokens"] = request.max_output_tokens
+        if request.reasoning_effort is not None and (stream or capabilities.reasoning):
+            body["reasoning"] = {
+                "effort": request.reasoning_effort,
+                "summary": "auto",
+            }
         # Reasoning deployments do not receive sampling controls.
-        if capabilities.reasoning:
-            if request.reasoning_effort is not None:
-                body["reasoning"] = {
-                    "effort": request.reasoning_effort,
-                    "summary": "auto",
-                }
-        else:
+        if not capabilities.reasoning and "reasoning" not in body:
             for key in ("temperature", "top_p"):
                 value = getattr(request, key)
                 if value is not None:
                     body[key] = value
         if capabilities.tools and request.tools is not None:
             body["tools"] = [
-                {"type": "function", **tool.model_dump()} for tool in request.tools
+                {"type": "function", **tool.model_dump(exclude_none=True)} for tool in request.tools
             ]
+            if request.required_tool is not None:
+                body["tool_choice"] = {"type": "function", "name": request.required_tool}
+        if (
+            capabilities.tools
+            and request.web_search
+            and (self.config.base_url or "").rstrip("/") == _WEB_SEARCH_ENDPOINT
+        ):
+            body.setdefault("tools", []).append({"type": "web_search_preview"})
         return body
 
     def _client(self) -> httpx.AsyncClient:
@@ -362,6 +432,7 @@ class AzureFoundryAdapter(ProviderAdapter):
             ):
                 raise _response_error(result.get("incomplete_details") or {})
             content: list[ContentPart] = []
+            citations = _url_citations(result)
             for item in result.get("output", []):
                 if item["type"] == "message":
                     content.extend(
@@ -381,6 +452,7 @@ class AzureFoundryAdapter(ProviderAdapter):
                 message=NeutralMessage(role="assistant", content=content),
                 usage=_usage(result),
                 finish_reason=finish_reason,
+                citations=citations,
             )
         except (
             ProviderError,
@@ -447,12 +519,17 @@ class AzureFoundryAdapter(ProviderAdapter):
                     elif event == "response.completed":
                         result = payload["response"]
                         yield UsageEvent(usage=_usage(result))
+                        citations = _url_citations(result)
+                        if citations:
+                            yield CitationsEvent(citations=citations)
                         yield MessageEnd(
                             finish_reason=_finish_reason(result, tool_called)
                         )
                         return
                     elif event in ("response.failed", "response.incomplete", "error"):
                         result = payload.get("response") or payload
+                        if result.get("usage") is not None:
+                            yield UsageEvent(usage=_usage(result))
                         details = (
                             result.get("error")
                             or result.get("incomplete_details")

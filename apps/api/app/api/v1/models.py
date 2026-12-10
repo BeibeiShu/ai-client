@@ -1,12 +1,17 @@
 from fastapi import APIRouter
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.api.deps import CurrentUser, DBSession
-from app.db.models import AIModel, Provider
+from app.db.models import AIModel, Provider, User
 from app.providers.capabilities import get_builtin_capabilities, merge_capabilities
 from app.schemas.models import ModelRead
 
 router = APIRouter()
+
+
+def available_provider(user_id):
+    shared_owners = select(User.id).where(User.role == "admin", User.is_active.is_(True))
+    return or_(Provider.user_id == user_id, Provider.user_id.in_(shared_owners))
 
 
 @router.get("/models")
@@ -14,7 +19,7 @@ async def list_models(session: DBSession, user: CurrentUser) -> list[ModelRead]:
     rows = await session.execute(
         select(AIModel, Provider.name)
         .join(Provider)
-        .where(Provider.user_id == user.id, Provider.is_enabled, AIModel.is_enabled)
+        .where(available_provider(user.id), Provider.is_enabled, AIModel.is_enabled)
         .order_by(AIModel.sort_order, AIModel.id)
     )
     return [

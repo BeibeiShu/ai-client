@@ -32,6 +32,7 @@ from app.providers import (
 )
 from app.providers.azure_foundry import AzureFoundryAdapter
 from app.providers.registry import register_builtin_adapters
+from app.providers.types import CitationsEvent
 
 _KEY = "private-test-key"
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -134,6 +135,62 @@ def test_sse_mapping(build_adapter, fixture, expected):
     assert _stream(build_adapter(handler)) == expected
 
 
+def test_sse_url_citation_extraction_and_deduplication(build_adapter):
+    result = {
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Found sources",
+                        "annotations": [
+                            {
+                                "type": "url_citation",
+                                "url": "https://example.org/article",
+                                "title": "Article",
+                            },
+                            {
+                                "type": "url_citation",
+                                "url": "https://example.org/article",
+                                "title": "Duplicate title",
+                            },
+                            {
+                                "type": "url_citation",
+                                "url": "ftp://example.org/file",
+                                "title": "Unsupported scheme",
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    def handler(request):
+        events = [
+            ("response.completed", {"response": result}),
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text="".join(
+                f"event: {event}\ndata: {json.dumps(data)}\n\n"
+                for event, data in events
+            ),
+        )
+
+    events = _stream(build_adapter(handler))
+    assert [event for event in events if isinstance(event, CitationsEvent)] == [
+        CitationsEvent(
+            citations=[
+                {"title": "Article", "url": "https://example.org/article"}
+            ]
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("fixture", "code"),
     [
@@ -196,7 +253,8 @@ def test_non_streaming_request_and_tool_round_trip(build_adapter):
             "instructions": "Be concise",
             "max_output_tokens": 200,
             "reasoning": {"effort": "medium", "summary": "auto"},
-            "tools": [{"type": "function", **request.tools[0].model_dump()}],
+            "tools": [{"type": "function", **request.tools[0].model_dump(exclude_none=True)}],
+            "tool_choice": {"type": "function", "name": "lookup"},
             "input": [
                 {
                     "role": "user",
@@ -289,6 +347,7 @@ def test_text_model_drops_unsupported_fields(build_adapter):
         tools=[
             ToolDefinition(name="lookup", description="Find an item", parameters={})
         ],
+        required_tool="lookup",
         messages=[
             NeutralMessage(
                 role="user",
@@ -387,6 +446,7 @@ def test_list_models_is_offline(build_adapter):
         "vision": True,
         "tools": True,
         "reasoning": True,
+        "reasoning_efforts": ["low", "medium", "high"],
         "structured_output": True,
         "streaming": True,
         "context_window": 1050000,
@@ -405,3 +465,16 @@ def test_builtin_registration():
         EnvCredentialResolver(),
     )
     assert isinstance(adapter, AzureFoundryAdapter)
+
+
+def test_inline_image_is_serialized_as_input_image(build_adapter):
+    def unexpected_request(request):
+        pytest.fail("Payload serialization must stay offline.")
+
+    adapter = build_adapter(unexpected_request)
+    url = "data:image/png;base64,aW1hZ2U="
+    request = _request(messages=[NeutralMessage(role="user", content=[ImagePart(url=url)])])
+    body = adapter._request_body(request, stream=True)
+    assert body["input"][0]["content"] == [
+        {"type": "input_image", "detail": "auto", "image_url": url},
+    ]

@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 
 
-def test_openapi_schema_respects_api_docs_setting(monkeypatch):
+def test_openapi_schema_respects_api_docs_setting(monkeypatch, api_sessions):
     monkeypatch.setenv("ENABLE_API_DOCS", "true")
     with TestClient(create_app()) as client:
         response = client.get("/openapi.json")

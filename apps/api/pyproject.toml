@@ -7,13 +7,21 @@ name = "ai-client-api"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi",
+    "fastapi>=0.121.0",
     "httpx",
     "uvicorn",
     "sqlalchemy[asyncio]>=2.0",
     "psycopg[binary]",
+    "pgvector>=0.4",
     "alembic",
     "pydantic-settings",
+    "pymupdf<2",
+    "python-docx",
+    "openpyxl",
+    "python-pptx",
+    "Pillow",
+    "matplotlib",
+    "python-multipart",
 ]
 
 [project.optional-dependencies]
@@ -21,3 +29,6 @@ dev = ["pytest", "ruff"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

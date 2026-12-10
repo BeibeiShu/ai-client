@@ -1,41 +1,12 @@
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import NullPool
 
-from app.api.deps import get_default_user_email
 from app.db.models import AIModel, Conversation, Message, MessagePart, Provider, User
-from app.db.session import get_session
-from app.main import app
 
 CONVERSATIONS = "/api/v1/conversations"
-EMAIL = "api-test@example.test"
-
-
-@pytest.fixture
-def client(migrated_database):
-    with Session(migrated_database) as session:
-        session.add(User(email=EMAIL, display_name="API Test"))
-        session.commit()
-
-    engine = create_async_engine(migrated_database.url, poolclass=NullPool)
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
-
-    async def test_session():
-        async with sessions() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = test_session
-    app.dependency_overrides[get_default_user_email] = lambda: EMAIL
-    try:
-        with TestClient(app) as client:
-            yield client
-    finally:
-        app.dependency_overrides.pop(get_session)
-        app.dependency_overrides.pop(get_default_user_email)
+EMAIL = "dev@example.test"
 
 
 def create_conversation(client, **body):
@@ -61,14 +32,14 @@ def test_conversation_lifecycle(client):
 
     response = client.get(path)
     assert response.status_code == 200
-    assert response.json() == conversation
+    assert response.json() == {**conversation, "messages": []}
 
     response = client.patch(path, json={"title": "Edited", "system_prompt": "Be brief"})
     assert response.status_code == 200
     assert response.json()["title"] == "Edited"
     assert response.json()["title_source"] == "manual"
     assert response.json()["system_prompt"] == "Be brief"
-    assert client.get(path).json() == response.json()
+    assert client.get(path).json() == {**response.json(), "messages": []}
 
     response = client.delete(path)
     assert response.status_code == 204
@@ -118,6 +89,19 @@ def test_current_branch_and_search(client, migrated_database):
 
     assert list_conversations(client, q="GARDEN") == ([identifier], None)
     assert list_conversations(client, q="LAVENDER") == ([identifier], None)
+
+    search_path = f"{CONVERSATIONS}/search"
+    response = client.get(search_path, params={"q": " LAVENDER "})
+    assert response.status_code == 200
+    [result] = response.json()
+    assert result["conversation_id"] == identifier
+    assert result["matched_message_id"] == leaf_id
+    assert result["matched_role"] == "assistant"
+    assert result["snippet"] == "Plant lavender"
+    [title_match] = client.get(search_path, params={"q": "garden"}).json()
+    assert title_match["matched_message_id"] is None
+    assert title_match["matched_role"] is None
+    assert client.get(search_path, params={"q": " "}).status_code == 422
 
     response = client.get(f"{path}/messages")
     assert response.status_code == 200

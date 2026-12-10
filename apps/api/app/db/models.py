@@ -5,8 +5,9 @@ from time import time_ns
 from uuid import UUID
 
 import sqlalchemy as sa
+from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, synonym
 
 
 def uuid7() -> UUID:
@@ -29,11 +30,20 @@ class Base(DeclarativeBase):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        sa.CheckConstraint("theme IN ('light', 'dark', 'system')", name="ck_users_theme"),
+        sa.CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),
+    )
 
+    username: Mapped[str | None] = mapped_column(sa.String(), unique=True)
     email: Mapped[str] = mapped_column(sa.String(), unique=True)
     display_name: Mapped[str] = mapped_column(sa.String())
+    default_system_prompt: Mapped[str | None] = mapped_column(sa.Text())
+    theme: Mapped[str] = mapped_column(sa.String(16), server_default="system")
     password_hash: Mapped[str | None] = mapped_column(sa.String())
     is_active: Mapped[bool] = mapped_column(sa.Boolean(), server_default=sa.true())
+    session_version: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
+    role: Mapped[str] = mapped_column(sa.String(16), server_default="user")
 
 
 class Provider(Base):
@@ -76,11 +86,17 @@ class Conversation(Base):
     title_source: Mapped[str] = mapped_column(sa.String(), server_default="auto")
     default_model_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("models.id"))
     system_prompt: Mapped[str | None] = mapped_column(sa.Text())
-    current_leaf_message_id: Mapped[UUID | None] = mapped_column(
-        sa.ForeignKey("messages.id", name="fk_conversations_current_leaf_message_id", use_alter=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(sa.String())
+    active_leaf_message_id: Mapped[UUID | None] = mapped_column(
+        sa.ForeignKey(
+            "messages.id", name="fk_conversations_active_leaf_message_id",
+            use_alter=True, ondelete="SET NULL",
+        )
     )
+    current_leaf_message_id = synonym("active_leaf_message_id")
     is_pinned: Mapped[bool] = mapped_column(sa.Boolean(), server_default=sa.false())
     is_archived: Mapped[bool] = mapped_column(sa.Boolean(), server_default=sa.false())
+    project_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("projects.id", ondelete="SET NULL"), index=True)
     deleted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
 
@@ -101,8 +117,11 @@ class Message(Base):
     parent_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("messages.id"))
     role: Mapped[str] = mapped_column(sa.String())
     status: Mapped[str] = mapped_column(sa.String(), server_default="streaming")
-    model_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("models.id"))
+    model_id: Mapped[str | None] = mapped_column(sa.String())
+    model_name: Mapped[str | None] = mapped_column(sa.String())
+    reasoning_effort: Mapped[str | None] = mapped_column(sa.String())
     finish_reason: Mapped[str | None] = mapped_column(sa.String())
+    citations: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
     error_info: Mapped[dict | None] = mapped_column(JSONB)
     deleted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
@@ -115,10 +134,32 @@ class File(Base):
     mime_type: Mapped[str] = mapped_column(sa.String())
     size_bytes: Mapped[int] = mapped_column(sa.BigInteger())
     sha256: Mapped[str] = mapped_column(sa.String())
+    expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), index=True)
     storage_backend: Mapped[str] = mapped_column(sa.String(), server_default="local")
     storage_key: Mapped[str] = mapped_column(sa.String())
+    rag_status: Mapped[str] = mapped_column(sa.String(), server_default="skipped")
+    rag_chunk_count: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
     extracted_text_status: Mapped[str] = mapped_column(sa.String(), server_default="pending")
+    project_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     deleted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        sa.Index("ix_document_chunks_user_attachment", "user_id", "attachment_id"),
+        sa.Index(
+            "ix_document_chunks_embedding", "embedding", postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    attachment_id: Mapped[UUID] = mapped_column(sa.ForeignKey("files.id", ondelete="CASCADE"))
+    user_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id", ondelete="CASCADE"))
+    chunk_index: Mapped[int] = mapped_column(sa.Integer())
+    page_number: Mapped[int | None] = mapped_column(sa.Integer())
+    content: Mapped[str] = mapped_column(sa.Text())
+    embedding: Mapped[list[float]] = mapped_column(Vector(1536))
 
 
 class MessagePart(Base):
@@ -153,7 +194,7 @@ class UsageLog(Base):
     __tablename__ = "usage_logs"
 
     user_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"))
-    message_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("messages.id"))
+    message_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("messages.id"), index=True)
     model_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("models.id"))
     input_tokens: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
     output_tokens: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
@@ -161,6 +202,7 @@ class UsageLog(Base):
     cached_tokens: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
     latency_ms: Mapped[int | None] = mapped_column(sa.Integer())
     cost_estimate: Mapped[Decimal | None] = mapped_column(sa.Numeric(18, 8))
+    input_cost_estimate: Mapped[Decimal | None] = mapped_column(sa.Numeric(18, 8))
 
 
 class UserSettings(Base):
@@ -171,3 +213,12 @@ class UserSettings(Base):
     theme: Mapped[str] = mapped_column(sa.String(), server_default="system")
     language: Mapped[str] = mapped_column(sa.String(), server_default="zh-CN")
     preferences: Mapped[dict] = mapped_column(JSONB, server_default=sa.text("'{}'::jsonb"))
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    user_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(sa.String(120))
+    description: Mapped[str | None] = mapped_column(sa.Text())
+    custom_instructions: Mapped[str | None] = mapped_column(sa.Text())
