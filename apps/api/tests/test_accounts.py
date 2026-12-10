@@ -20,7 +20,7 @@ def test_account_access_password_changes_and_deletion(client, migrated_database)
     assert client.delete(f"/api/v1/admin/users/{admin['id']}").status_code == 409
     users = client.get("/api/v1/admin/users").json()["users"]
     assert {user["email"] for user in users if user["role"] == "user"} == {
-        "beibei.shu@uit.no", "xu.sun@uit.no", "hao.yu@uit.no", "wei.d.solvang@uit.no", "bjorn.solvang@uit.no",
+        "user1@example.com", "user2@example.com", "user3@example.com", "user4@example.com", "user5@example.com",
     }
 
     password = token_urlsafe(18)
@@ -73,8 +73,8 @@ def test_usage_pricing_and_model_access_for_multiple_accounts(client, migrated_d
     admin_id = UUID(client.get("/api/v1/auth/me").json()["id"])
     password = token_urlsafe(18)
     with Session(migrated_database) as session:
-        member = session.scalar(select(User).where(User.username == "xu.sun@uit.no"))
-        other = session.scalar(select(User).where(User.username == "hao.yu@uit.no"))
+        member = session.scalar(select(User).where(User.username == "user2@example.com"))
+        other = session.scalar(select(User).where(User.username == "user3@example.com"))
         member.password_hash = hash_password(password)
         user_id = member.id
         shared = Provider(user_id=admin_id, type="azure_foundry", name="Shared", base_url="", credential_ref="")
@@ -102,7 +102,7 @@ def test_usage_pricing_and_model_access_for_multiple_accounts(client, migrated_d
     assert client.get("/api/v1/auth/me/usage").json()["total_tokens"] == 30
 
     client.cookies.clear()
-    assert client.post("/api/v1/auth/login", json={"username": "xu.sun@uit.no", "password": password}).status_code == 200
+    assert client.post("/api/v1/auth/login", json={"username": "user2@example.com", "password": password}).status_code == 200
     assert [model["id"] for model in client.get("/api/v1/models").json()] == [model_id]
     created = client.post("/api/v1/conversations", json={"default_model_id": model_id})
     assert created.status_code == 201
