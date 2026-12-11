@@ -95,15 +95,25 @@ from app.services.sync import SyncBroadcaster
 PING_INTERVAL = 15
 logger = getLogger(__name__)
 CHINESE_ARTIFACT_PREFIX = r"^\s*(?:(?:\u8bf7|\u5e2e\u6211|\u80fd\u5426|\u53ef\u4ee5|\u80fd\u4e0d\u80fd)[ \t]*)*"
-CHINESE_ARTIFACT_ACTION = r"(?:\u751f\u6210|\u5236\u4f5c|\u521b\u5efa|\u7ed9\u6211|\u6574\u7406|\u5bfc\u51fa|\u4fdd\u5b58|\u505a|\u5199)"
+CHINESE_ARTIFACT_ACTION = r"(?:\u751f\u6210|\u5236\u4f5c|\u521b\u5efa|\u6574\u7406|\u5bfc\u51fa|\u4fdd\u5b58|\u505a|\u5199)"
 CHINESE_ARTIFACT_QUANTITY = r"[ \t]*(?:(?:[\u4e001]?[\u4e2a\u4efd\u5957\u5f20]|\u8fd9\u4efd|\u8be5)[ \t]*)?"
+FILE_REQUEST_CLAUSE = (
+    r"(?:^|[\n\uff0c\u3002\uff1b\u3001,;.!?\uff01\uff1f]|(?:\u7136\u540e|\u63a5\u7740|\u5e76\u4e14|\u540c\u65f6|\u8fd8\u9700\u8981|\u53e6\u5916|\u4e5f\u8bf7|\u518d|\u8fd8\u8981)"
+    r"[ \t]*(?:\u4f60[ \t]*)?|\b(?:and|then)\b[ \t]+)[ \t]*"
+)
+CHINESE_FILE_PREFIX = FILE_REQUEST_CLAUSE + CHINESE_ARTIFACT_PREFIX.removeprefix(r"^\s*")
+CHINESE_FILE_ACTION = (
+    r"(?:" + CHINESE_ARTIFACT_ACTION
+    + r"|\u7ed9(?:[ \t]*\u6211)?(?![ \t]*(?:\u6211|\u89e3\u91ca|\u4ecb\u7ecd|\u8bb2\u89e3|\u8bf4\u660e|\u5206\u6790|\u603b\u7ed3))"
+    r"|\u8f93\u51fa|\u63d0\u4f9b|\u6210(?=[ \t]*\u4e00?[\u4e2a\u4efd\u5957\u5f20]))"
+)
 PRESENTATION_REQUEST = re.compile(
-    r"^\s*(?:(?:please|(?:can|could|would) you|help me)[ \t]+)*"
+    FILE_REQUEST_CLAUSE + r"(?:(?:please|(?:can|could|would) you|help me)[ \t]+)*"
     r"(?:create|generate|make|build|prepare|produce|write|give me|put together|export|edit|revise|modify|update|convert)\b"
     r"[ \t]+(?:(?:a|an|the|this|my|our|new|existing)[ \t]+)*"
     r"(?:pptx?|power[ \t]*point|presentations?|(?:slide[ \t]+)?decks?|slides?)(?![a-z0-9_])"
     r"(?![ \t]+(?:code|script|parser|generator|library|function|tests?)\b)"
-    r"|" + CHINESE_ARTIFACT_PREFIX + r"(?:" + CHINESE_ARTIFACT_ACTION + r"|\u4fee\u6539|\u7f16\u8f91|\u66f4\u65b0)"
+    r"|" + CHINESE_FILE_PREFIX + r"(?:" + CHINESE_FILE_ACTION + r"|\u4fee\u6539|\u7f16\u8f91|\u66f4\u65b0)"
     + CHINESE_ARTIFACT_QUANTITY
     + r"(?:(?:\u300a[^\u300b\r\n]+\u300b|\u5173\u4e8e[^\n]{1,60}?\u7684)[ \t]*)?"
     r"(?:pptx?(?![a-z0-9_])|\u6f14\u793a\u6587\u7a3f|\u5e7b\u706f\u7247)"
@@ -123,17 +133,23 @@ PRESENTATION_EDIT_REFERENCE = re.compile(
 
 
 ARTIFACT_REQUEST_PREFIX = r"^\s*(?:(?:please|(?:can|could|would) you|help me)[ \t]+)*"
+ENGLISH_FILE_PREFIX = FILE_REQUEST_CLAUSE + ARTIFACT_REQUEST_PREFIX.removeprefix(r"^\s*")
 HTML_FILE_REQUEST = re.compile(
-    ARTIFACT_REQUEST_PREFIX
+    ENGLISH_FILE_PREFIX
     + r"(?:create|generate|make|build|write|design|prepare|export|save|give me|convert)\b"
-    r"[^\n]{0,80}?\b(?:\.html|html(?:5)?(?:[ \t]+(?:files?|pages?|webpages?))?|web[ \t]*pages?|"
+    r"[^\n]{0,80}?\b(?:htm(?:l5?)?(?:[ \t]+(?:files?|pages?|webpages?))?|web[ \t]*pages?|"
     r"websites?|landing[ \t]+pages?)\b"
     r"(?![ \t]+(?:(?:files?|pages?|webpages?)[ \t]+)?(?:code|source|snippet|syntax|script|parser|generator|library|function|tests?)\b)"
-    r"|" + CHINESE_ARTIFACT_PREFIX
-    + r"(?:" + CHINESE_ARTIFACT_ACTION + r"|\u8bbe\u8ba1|\u642d\u5efa)"
-    + r"[^\n]{0,60}?(?:(?<![a-z0-9_])\.?html5?(?![a-z0-9_])(?:[ \t]*(?:\u7f51\u9875|\u9875\u9762|\u6587\u4ef6))?|\u7f51\u9875|\u7f51\u7ad9|\u843d\u5730\u9875)"
+    r"|" + CHINESE_FILE_PREFIX
+    + r"(?:" + CHINESE_FILE_ACTION + r"|\u8bbe\u8ba1|\u642d\u5efa)"
+    + r"[^\n]{0,60}?(?:(?<![a-z0-9_])\.?htm(?:l5?)?(?![a-z0-9_])(?:[ \t]*(?:\u7f51\u9875|\u9875\u9762|\u6587\u4ef6))?|\u7f51\u9875|\u7f51\u7ad9|\u843d\u5730\u9875)"
     r"(?![ \t]*(?:\u7684)?(?:\u6e90\u7801|\u4ee3\u7801|\u7247\u6bb5|\u811a\u672c|\u751f\u6210\u5668|\u6d4b\u8bd5))",
     re.IGNORECASE,
+)
+HTML_CHAT_SOURCE = re.compile(
+    r"^[ \t]*```[ \t]*(?:html?|html5)[ \t]*\r?\n.*?(?:^[ \t]*```[ \t]*$|\Z)"
+    r"|^[ \t]*(?:<!doctype[ \t]+html\b|<html\b).*?(?:</html>|\Z)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
 DOCUMENT_EDIT_REQUEST = re.compile(
     ARTIFACT_REQUEST_PREFIX + r"(?:edit|revise|modify|update|change|restyle|reformat|convert|merge|split|extract)\b"
@@ -141,14 +157,14 @@ DOCUMENT_EDIT_REQUEST = re.compile(
     re.IGNORECASE,
 )
 DOCUMENT_REQUEST = re.compile(
-    ARTIFACT_REQUEST_PREFIX
+    ENGLISH_FILE_PREFIX
     + r"(?:create|generate|make|build|prepare|produce|write|save|export|download|give me|"
     r"edit|revise|modify|update|change|restyle|reformat|convert|merge|split|extract|ocr)\b"
     r"[^\n]{0,120}\b(?:files?|documents?|spreadsheets?|worksheets?|"
     r"pdfs?|word|excel|docx?|xlsx?|csv|tsv|markdown|mermaid|txt|charts?|plots?)\b"
     r"(?![ \t]+(?:code|syntax|script|parser|generator|library|function|tests?)\b)"
-    r"|" + CHINESE_ARTIFACT_PREFIX
-    + r"(?:" + CHINESE_ARTIFACT_ACTION + r"|\u4fee\u6539|\u7f16\u8f91|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)"
+    r"|" + CHINESE_FILE_PREFIX
+    + r"(?:" + CHINESE_FILE_ACTION + r"|\u4fee\u6539|\u7f16\u8f91|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)"
     + r"[^\n]{0,80}?(?:\u6587\u6863|\u6587\u4ef6|\u8868\u683c|\u62a5\u544a[ \t]*\u5bfc\u51fa|"
     r"(?<![a-z0-9_])(?:word|excel|pdf|docx?|xlsx?|csv|tsv)(?![a-z0-9_]))"
     r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))",
@@ -161,7 +177,7 @@ IMAGE_REQUEST = re.compile(
     r"\b(?:image|picture|photo|illustration|artwork|logo|poster|icon)s?\b"
     r"(?![ \t]+(?:code|script|parser|generator|library|function|tests?)\b))"
     r"|" + CHINESE_ARTIFACT_PREFIX
-    + r"(?:\u753b|\u7ed8\u5236|\u8bbe\u8ba1|" + CHINESE_ARTIFACT_ACTION + r")"
+    + r"(?:\u753b|\u7ed8\u5236|\u8bbe\u8ba1|\u7ed9\u6211|" + CHINESE_ARTIFACT_ACTION + r")"
     + CHINESE_ARTIFACT_QUANTITY
     + r"(?:\u56fe\u7247|\u56fe\u50cf|\u63d2\u753b|\u6d77\u62a5|\u7167\u7247|\u56fe\u6807|logo(?![a-z0-9_]))"
     r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))"
@@ -210,6 +226,7 @@ class Turn:
     document_source_ids: set[UUID] = field(default_factory=set)
     presentation_edit_source_id: UUID | None = None
     document_image_ids: set[UUID] = field(default_factory=set)
+    requested_document_format: Literal["html", "pptx"] | None = None
     supports_tools: bool = False
     reasoning_effort: Literal["low", "medium", "high"] | None = None
     started: float = field(default_factory=monotonic)
@@ -396,7 +413,7 @@ async def build_request(
         if file is not None and part.message_id not in user_messages
         and SOURCE_FORMATS.get(file.mime_type) == "pptx"
     ), None)
-    presentation_request = bool(PRESENTATION_REQUEST.match(user_text))
+    presentation_request = bool(PRESENTATION_REQUEST.search(user_text))
     if not presentation_request and latest_deck is not None:
         current_image = any(
             part.message_id == turn.user_message_id and file is not None
@@ -542,13 +559,13 @@ async def build_request(
         system_prompt += f"\n\n{link_instructions}"
         messages[-1].content.append(TextPart(text=web_sources))
     tools = []
-    html_file_request = not presentation_request and bool(HTML_FILE_REQUEST.match(user_text))
+    html_file_request = not presentation_request and bool(HTML_FILE_REQUEST.search(user_text))
+    document_file_request = html_file_request or bool(DOCUMENT_REQUEST.search(user_text))
     if settings is not None:
         if presentation_request:
             tools.append(DOCUMENT_TOOL)
         elif turn.supports_tools and (
-            html_file_request
-            or DOCUMENT_REQUEST.match(user_text)
+            document_file_request
             or (turn.document_source_ids and DOCUMENT_EDIT_REQUEST.match(user_text))
             or any(
                 part.message_id == turn.user_message_id
@@ -557,6 +574,16 @@ async def build_request(
             )
         ):
             tools.append(NON_PRESENTATION_DOCUMENT_TOOL)
+    if tools:
+        system_prompt += (
+            "\n\nWhen the user requests a downloadable file, you MUST call document_file to create "
+            "the actual attachment. Do not substitute complete source code, a script, or instructions "
+            "for copying and saving the file manually. You may also provide the requested summary in chat."
+        )
+        if presentation_request:
+            turn.requested_document_format = "pptx"
+        elif html_file_request:
+            turn.requested_document_format = "html"
     if presentation_request:
         system_prompt += (
             "\n\nThe current user request concerns a PowerPoint presentation. You MUST call document_file "
@@ -588,10 +615,11 @@ async def build_request(
         and turn.deployment.startswith(("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-luna"))
     ):
         tools.append(IMAGE_TOOL)
-    web_search = turn.supports_tools and (not presentation_request or has_links)
+    required_document = turn.requested_document_format is not None and not has_links
+    web_search = turn.supports_tools and not required_document and (not presentation_request or has_links)
     return ChatRequest(
         model=turn.deployment, reasoning_effort=turn.reasoning_effort, messages=messages, tools=tools or None,
-        required_tool=DOCUMENT_TOOL.name if presentation_request and tools and not web_search else None,
+        required_tool=DOCUMENT_TOOL.name if required_document else None,
         web_search=web_search,
     )
 
@@ -720,7 +748,11 @@ async def stream_turn(
                 continue
             notified_urls.add(url)
             yield notice
-        requires_pptx = request.required_tool == DOCUMENT_TOOL.name
+        document_format = turn.requested_document_format
+        requires_pptx = document_format == "pptx"
+        html_text: list[str] = []
+        retried_document = False
+        html_summary = ""
         offered_tools = {tool.name for tool in request.tools or ()}
         resolver = EnvCredentialResolver()
         try:
@@ -769,6 +801,8 @@ async def stream_turn(
                                 options = DocumentRequest.model_validate_json(raw_arguments)
                                 if (options.format == "pptx") != requires_pptx:
                                     continue
+                                if document_format == "html" and options.format != "html":
+                                    continue
                                 if turn.presentation_edit_source_id is not None:
                                     options = DocumentRequest.model_validate(
                                         options.model_dump() | {
@@ -792,10 +826,38 @@ async def stream_turn(
                             },
                         )
                         jobs.append((part, options))
-                if requires_pptx and not jobs:
-                    raise ProviderError(
-                        ProviderErrorCode.INVALID_REQUEST, "A valid PowerPoint tool call is required.",
-                    )
+                has_document = any(isinstance(options, DocumentRequest) for _, options in jobs)
+                if document_format == "html":
+                    html_summary = html_summary or HTML_CHAT_SOURCE.sub("", "".join(html_text)).strip()
+                if document_format == "html" and not has_document and not retried_document:
+                    retried_document = True
+                    close = getattr(upstream, "aclose", None)
+                    if close is not None:
+                        await close()
+                    retry_messages = request.messages
+                    if html_text:
+                        retry_messages = [*retry_messages, NeutralMessage(
+                            role="assistant", content=[TextPart(text="".join(html_text))],
+                        )]
+                    retry_request = request.model_copy(update={
+                        "messages": retry_messages, "required_tool": DOCUMENT_TOOL.name, "web_search": False,
+                    })
+                    html_text.clear()
+                    arguments.clear()
+                    completed_calls.clear()
+                    call_names.clear()
+                    artifact_calls.clear()
+                    argument_bytes = 0
+                    previous_usage = turn.usage
+                    upstream = aiter(adapter.stream_chat(retry_request))
+                    deadline = monotonic() + PING_INTERVAL
+                    continue
+                if document_format and not has_document:
+                    raise ProviderError(ProviderErrorCode.INVALID_REQUEST, "A valid file tool call is required.")
+                if html_summary:
+                    text_event = TextDelta(delta=html_summary)
+                    turn.text.append(text_event.delta)
+                    yield frame(text_event.type, text_event.model_dump_json())
                 with CancelScope(shield=True):
                     await finish_turn(
                         sessions, turn, "complete", settings, finish_reason=event.finish_reason,
@@ -836,6 +898,9 @@ async def stream_turn(
                 if not first_text_seen and event.delta.strip():
                     first_text_seen = True
                     log_timing("model_ttft", turn.started, **timing_model)
+                if document_format == "html":
+                    html_text.append(event.delta)
+                    continue
                 turn.text.append(event.delta)
             elif isinstance(event, ReasoningSummaryDelta):
                 turn.reasoning.append(event.delta)

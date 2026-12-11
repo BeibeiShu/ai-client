@@ -7,18 +7,28 @@ import pytest
 
 from app.services import chat
 
+HTML_PROMPTS = (
+    "Build a landing page about MQTT",
+    "Generate an HTML web page",
+    "\u505a\u4e00\u4e2aHTML\u7f51\u9875",
+    "\u6210\u4e00\u4e2a html \u683c\u5f0f\u7684\u6587\u4ef6 \u4ecb\u7ecd \u94fe\u63a5\u91cc\u7684\u5185\u5bb9",
+    "\u751f\u6210\u4e00\u4e2a html \u683c\u5f0f\u7684\u6587\u4ef6",
+    "\u5206\u6790\u8fd9\u4e2a\u94fe\u63a5 \u7136\u540e \u7ed9\u6211 \u603b\u7ed3 \u8fd8\u9700\u8981\u4f60\u751f\u6210\u4e00\u4e2a html \u683c\u5f0f\u7684\u6587\u4ef6 \u4ecb\u7ecd \u94fe\u63a5\u91cc\u7684\u5185\u5bb9 https://example.com/mqtt",
+    "Explain MQTT, then export an HTM file",
+)
+
 
 @pytest.mark.parametrize(("prompt", "expected", "is_presentation"), [
     ("Explain MQTT QoS 0, 1, and 2", set(), False),
     ("How do I generate an image with Python?", set(), False),
     ("Create an image generator in Python", set(), False),
     ("Explain the PDF file format", set(), False),
-    ("Build a landing page about MQTT", {"document_file"}, False),
-    ("Generate an HTML web page", {"document_file"}, False),
     ("Write an HTML snippet", set(), False),
     ("Write HTML page source", set(), False),
     ("Explain HTML forms", set(), False),
-    ("\u505a\u4e00\u4e2aHTML\u7f51\u9875", {"document_file"}, False),
+    ("\u7ed9\u6211\u89e3\u91ca\u4e00\u4e0bPDF\u683c\u5f0f", set(), False),
+    ("\u5982\u4f55\u751f\u6210\u4e00\u4e2a HTML \u6587\u4ef6\uff1f", set(), False),
+    *((prompt, {"document_file"}, False) for prompt in HTML_PROMPTS),
     ("Generate a downloadable PDF", {"document_file"}, False),
     ("Could you create a spreadsheet with these figures?", {"document_file"}, False),
     ("Draw a cabin under the aurora", {"generate_image"}, False),
@@ -69,12 +79,64 @@ def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expe
 
     assert {tool.name for tool in request.tools or ()} == expected
     assert request.reasoning_effort == "low"
-    assert request.web_search is (not is_presentation or has_link)
-    assert request.required_tool == ("document_file" if is_presentation and not has_link else None)
-    if prompt in ("Build a landing page about MQTT", "Generate an HTML web page", "\u505a\u4e00\u4e2aHTML\u7f51\u9875"):
+    requires_file = (is_presentation or prompt in HTML_PROMPTS) and not has_link
+    assert request.web_search is not requires_file
+    assert request.required_tool == ("document_file" if requires_file else None)
+    if prompt in HTML_PROMPTS:
         instructions = request.messages[0].content[0].text
         assert "Call document_file with operation create, a .html filename" in instructions
         assert "Do not repeat the HTML in a chat code block" in instructions
-    if has_link:
+    if "document_file" in expected:
         assert "MUST call document_file" in request.messages[0].content[0].text
+    if has_link:
         chat.link_context.assert_awaited_once()
+
+
+def test_html_stream_retries_without_displaying_source_when_tool_call_is_missing(monkeypatch):
+    turn = chat.Turn(
+        conversation_id=uuid4(), user_id=uuid4(), user_message_id=uuid4(),
+        assistant_message_id=uuid4(), model_id=uuid4(), model_name="Example",
+        deployment="gpt-6.2-sol", system_prompt=None, project_id=None,
+        provider=SimpleNamespace(credential_ref=None), broadcaster=None,
+        requested_document_format="html",
+    )
+    settings = SimpleNamespace()
+    request = chat.ChatRequest(model=turn.deployment, messages=[], tools=[chat.NON_PRESENTATION_DOCUMENT_TOOL],
+                               web_search=True)
+    monkeypatch.setattr(chat, "build_request", AsyncMock(return_value=request))
+    finish_turn = AsyncMock()
+    monkeypatch.setattr(chat, "finish_turn", finish_turn)
+    create_document = AsyncMock()
+    monkeypatch.setattr(chat, "create_document", create_document)
+    requests = []
+
+    async def stream_chat(request):
+        requests.append(request)
+        if len(requests) == 1:
+            yield chat.TextDelta(delta="MQTT summary.\n\n```html\n<h1>Draft</h1>\n```")
+            yield chat.MessageEnd(finish_reason=chat.FinishReason.STOP)
+            return
+        yield chat.TextDelta(delta="```html\n<h1>Draft</h1>\n```")
+        yield chat.ToolCallStart(call_id="html", name="document_file")
+        yield chat.ToolCallArgumentsDelta(
+            call_id="html", delta='{"operation":"create","filename":"page.html","text":"<h1>Draft</h1>"}',
+        )
+        yield chat.ToolCallEnd(call_id="html")
+        yield chat.MessageEnd(finish_reason=chat.FinishReason.TOOL_CALLS)
+
+    async def collect():
+        registry = SimpleNamespace(create=lambda *_: SimpleNamespace(stream_chat=stream_chat))
+        return [frame async for frame in chat.stream_turn(
+            None, registry, turn, chat.ChatBody(content="Create an HTML page"), None, settings,
+        )]
+
+    frames = asyncio.run(collect())
+    assert len(requests) == 2
+    assert requests[0].web_search is True and requests[0].required_tool is None
+    assert requests[1].web_search is False and requests[1].required_tool == "document_file"
+    assert all("<h1>Draft</h1>" not in frame for frame in frames)
+    assert turn.text == ["MQTT summary."]
+    part, = finish_turn.await_args.kwargs["artifact_parts"]
+    assert part.data["filename"] == "page.html"
+    assert frames[-1].startswith("event: done")
+    create_document.assert_awaited_once()
