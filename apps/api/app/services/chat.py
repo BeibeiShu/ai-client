@@ -123,6 +123,18 @@ PRESENTATION_EDIT_REFERENCE = re.compile(
 
 
 ARTIFACT_REQUEST_PREFIX = r"^\s*(?:(?:please|(?:can|could|would) you|help me)[ \t]+)*"
+HTML_FILE_REQUEST = re.compile(
+    ARTIFACT_REQUEST_PREFIX
+    + r"(?:create|generate|make|build|write|design|prepare|export|save|give me|convert)\b"
+    r"[^\n]{0,80}?\b(?:\.html|html(?:5)?(?:[ \t]+(?:files?|pages?|webpages?))?|web[ \t]*pages?|"
+    r"websites?|landing[ \t]+pages?)\b"
+    r"(?![ \t]+(?:(?:files?|pages?|webpages?)[ \t]+)?(?:code|source|snippet|syntax|script|parser|generator|library|function|tests?)\b)"
+    r"|" + CHINESE_ARTIFACT_PREFIX
+    + r"(?:" + CHINESE_ARTIFACT_ACTION + r"|\u8bbe\u8ba1|\u642d\u5efa)"
+    + r"[^\n]{0,60}?(?:(?<![a-z0-9_])\.?html5?(?![a-z0-9_])(?:[ \t]*(?:\u7f51\u9875|\u9875\u9762|\u6587\u4ef6))?|\u7f51\u9875|\u7f51\u7ad9|\u843d\u5730\u9875)"
+    r"(?![ \t]*(?:\u7684)?(?:\u6e90\u7801|\u4ee3\u7801|\u7247\u6bb5|\u811a\u672c|\u751f\u6210\u5668|\u6d4b\u8bd5))",
+    re.IGNORECASE,
+)
 DOCUMENT_EDIT_REQUEST = re.compile(
     ARTIFACT_REQUEST_PREFIX + r"(?:edit|revise|modify|update|change|restyle|reformat|convert|merge|split|extract)\b"
     r"|^\s*(?:\u8bf7|\u5e2e\u6211)*(?:\u4fee\u6539|\u7f16\u8f91|\u66f4\u65b0|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)",
@@ -133,7 +145,7 @@ DOCUMENT_REQUEST = re.compile(
     + r"(?:create|generate|make|build|prepare|produce|write|save|export|download|give me|"
     r"edit|revise|modify|update|change|restyle|reformat|convert|merge|split|extract|ocr)\b"
     r"[^\n]{0,120}\b(?:files?|documents?|spreadsheets?|worksheets?|"
-    r"pdfs?|word|excel|docx?|xlsx?|csv|tsv|markdown|mermaid|txt|html|charts?|plots?)\b"
+    r"pdfs?|word|excel|docx?|xlsx?|csv|tsv|markdown|mermaid|txt|charts?|plots?)\b"
     r"(?![ \t]+(?:code|syntax|script|parser|generator|library|function|tests?)\b)"
     r"|" + CHINESE_ARTIFACT_PREFIX
     + r"(?:" + CHINESE_ARTIFACT_ACTION + r"|\u4fee\u6539|\u7f16\u8f91|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)"
@@ -530,11 +542,13 @@ async def build_request(
         system_prompt += f"\n\n{link_instructions}"
         messages[-1].content.append(TextPart(text=web_sources))
     tools = []
+    html_file_request = not presentation_request and bool(HTML_FILE_REQUEST.match(user_text))
     if settings is not None:
         if presentation_request:
             tools.append(DOCUMENT_TOOL)
         elif turn.supports_tools and (
-            DOCUMENT_REQUEST.match(user_text)
+            html_file_request
+            or DOCUMENT_REQUEST.match(user_text)
             or (turn.document_source_ids and DOCUMENT_EDIT_REQUEST.match(user_text))
             or any(
                 part.message_id == turn.user_message_id
@@ -560,6 +574,12 @@ async def build_request(
         )
         if latest_deck is not None:
             system_prompt += f" For an edit, the latest assistant PPTX file ID is {latest_deck.id}."
+    if html_file_request and tools:
+        system_prompt += (
+            "\n\nCall document_file with operation create, a .html filename, and the complete page in text. "
+            "Use embedded CSS so the page renders in the static preview. Keep the reply brief and refer to the "
+            "attached preview and download. Do not repeat the HTML in a chat code block."
+        )
     messages.insert(0, NeutralMessage(role="system", content=[TextPart(text=system_prompt)]))
     if (
         not presentation_request

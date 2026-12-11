@@ -13,6 +13,12 @@ from app.services import chat
     ("How do I generate an image with Python?", set(), False),
     ("Create an image generator in Python", set(), False),
     ("Explain the PDF file format", set(), False),
+    ("Build a landing page about MQTT", {"document_file"}, False),
+    ("Generate an HTML web page", {"document_file"}, False),
+    ("Write an HTML snippet", set(), False),
+    ("Write HTML page source", set(), False),
+    ("Explain HTML forms", set(), False),
+    ("\u505a\u4e00\u4e2aHTML\u7f51\u9875", {"document_file"}, False),
     ("Generate a downloadable PDF", {"document_file"}, False),
     ("Could you create a spreadsheet with these figures?", {"document_file"}, False),
     ("Draw a cabin under the aurora", {"generate_image"}, False),
@@ -65,6 +71,10 @@ def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expe
     assert request.reasoning_effort == "low"
     assert request.web_search is (not is_presentation or has_link)
     assert request.required_tool == ("document_file" if is_presentation and not has_link else None)
+    if prompt in ("Build a landing page about MQTT", "Generate an HTML web page", "\u505a\u4e00\u4e2aHTML\u7f51\u9875"):
+        instructions = request.messages[0].content[0].text
+        assert "Call document_file with operation create, a .html filename" in instructions
+        assert "Do not repeat the HTML in a chat code block" in instructions
     if has_link:
         assert "MUST call document_file" in request.messages[0].content[0].text
         chat.link_context.assert_awaited_once()

@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_files_api import upload
 
+from app.api.v1.files import preview_html
 from app.db.models import File
 from app.services import document_worker, documents
 from app.services.documents import (
@@ -344,6 +345,20 @@ def test_validated_paths_archive_and_output_limits():
         index_document(archive.getvalue(), OFFICE_MIMES["docx"])
 
 
+def test_html_preview_preserves_layout_without_active_content():
+    preview = preview_html(
+        '<style>.hero > h1 {color: red} .hero {background: url(https://outside.test/img)}</style>'
+        '<section class="hero" id="top" style="padding: 1rem" onclick="alert(1)">'
+        '<h1>Page</h1><script>alert(1)</script><a href="https://outside.test">Link</a>'
+        '<img src="https://outside.test/img"><meta http-equiv="refresh" content="0"></section>'
+    )
+    assert '<section class="hero" id="top" style="padding: 1rem">' in preview
+    assert ".hero > h1 {color: red}" in preview
+    assert "style-src 'sha256-" in preview and "default-src 'none'" in preview
+    assert "form-action 'none'" in preview and "base-uri 'none'" in preview
+    assert all(token not in preview for token in ("onclick", "alert(1)", "<a ", "<img", "refresh"))
+
+
 def test_safe_html_preview_and_expired_download(client, migrated_database, file_storage):
     raw = b'<h1 onclick="alert()">Document</h1><script>alert()</script><form action="https://outside.test"></form>'
     response = upload(client, "document.html", raw, "text/html")
@@ -352,6 +367,7 @@ def test_safe_html_preview_and_expired_download(client, migrated_database, file_
     preview = client.get(file_url + "/preview").json()
     assert preview["kind"] == "html" and "<h1>Document</h1>" in preview["text"]
     assert "Content-Security-Policy" in preview["text"]
+    assert preview["source"] == raw.decode() and preview["truncated"] is False
     assert all(chunk not in preview["text"] for chunk in ("script", "onclick", "<form", "outside.test"))
     assert client.get(file_url + "/content?download=true").content == raw
     with Session(migrated_database) as session:
@@ -399,6 +415,18 @@ def test_chart_generation_applies_style(kind):
     chart = run_document({"operation": "create", "format": kind, "text": "Chart title", "chart": "bar",
                           "points": [["A", 5], ["B", 8]], "style": {"accent": "plum"}}, [])
     assert chart.startswith(b"\x89PNG") if kind == "png" else b"#715670" in chart
+
+
+def test_generated_html_preserves_custom_styles_in_preview():
+    html = run_document({
+        "operation": "create", "format": "html",
+        "text": '<style>.hero > h1 {color: red}</style><section class="hero"><h1>Title</h1></section>',
+        "style": {"accent": "teal", "density": "compact"},
+    }, [])
+    rendered = preview_html(html.decode("utf-8"))
+    assert "#396964" in rendered and "style-src 'sha256-" in rendered
+    assert ".hero > h1 {color: red}" in rendered
+    assert '<section class="hero"><h1>Title</h1></section>' in rendered
 
 
 def test_generated_html_and_tabular_preview(client, migrated_database, file_storage):

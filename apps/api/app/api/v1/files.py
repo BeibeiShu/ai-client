@@ -168,7 +168,7 @@ async def file_content(
 
 class SafeHTML(HTMLParser):
     allowed = frozenset(
-        ["p", "h1", "h2", "h3", "h4", "h5", "h6", "div", "span", "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td", "ul", "ol", "li", "section", "article", "header", "footer", "main", "aside", "figure", "figcaption", "pre", "code", "em", "strong", "b", "i", "u", "small", "blockquote", "br", "hr", "details", "summary", "dl", "dt", "dd"],
+        ["p", "h1", "h2", "h3", "h4", "h5", "h6", "div", "span", "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td", "ul", "ol", "li", "section", "article", "header", "footer", "main", "nav", "aside", "figure", "figcaption", "pre", "code", "em", "strong", "b", "i", "u", "small", "blockquote", "br", "hr", "details", "summary", "dl", "dt", "dd"],
     )
     suppressed = frozenset({"script", "style", "iframe", "object", "svg", "math", "template"})
 
@@ -176,12 +176,19 @@ class SafeHTML(HTMLParser):
         super().__init__()
         self.output = []
         self.hidden = []
+        self.css = []
 
     def handle_starttag(self, tag, attrs):
         if tag in self.suppressed:
+            if tag == "style" and not self.hidden:
+                self.css.append("\n")
             self.hidden.append(tag)
         elif not self.hidden and tag in self.allowed:
-            self.output.append(f"<{tag}>")
+            attributes = "".join(
+                f' {name}="{escape(value, quote=True)}"'
+                for name, value in attrs if name in {"class", "id", "style"} and value is not None
+            )
+            self.output.append(f"<{tag}{attributes}>")
 
     def handle_endtag(self, tag):
         if self.hidden and tag == self.hidden[-1]:
@@ -190,7 +197,9 @@ class SafeHTML(HTMLParser):
             self.output.append(f"</{tag}>")
 
     def handle_data(self, data):
-        if not self.hidden:
+        if self.hidden == ["style"]:
+            self.css.append(data)
+        elif not self.hidden:
             self.output.append(escape(data))
 
 
@@ -230,11 +239,16 @@ def preview_html(text: str) -> str:
     parser.close()
     csp = "default-src 'none'; form-action 'none'; base-uri 'none'"
     style = ""
-    if match := HTML_STYLE.match(text):
+    css = "".join(parser.css).strip()
+    if not css and (match := HTML_STYLE.match(text)):
         css = html_stylesheet(*match.groups())
+    if css:
+        # Keep stylesheet data from forming HTML markup within the raw-text element.
+        css = css.replace("\r\n", "\n").replace("\r", "\n").replace("<", r"\3c ").replace("\x00", "\ufffd")
         digest = b64encode(sha256(css.encode()).digest()).decode("ascii")
         csp += f"; style-src 'sha256-{digest}'"
         style = f"<style>{css}</style>"
+    csp += "; style-src-attr 'unsafe-inline'"
     return f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{csp}">{style}' + "".join(parser.output)
 
 
@@ -267,8 +281,10 @@ async def preview_file(
                 extension, "text",
             )
             if kind == "html":
-                text = preview_html(text)
-            if extension in {"csv", "tsv"}:
+                preview = {
+                    "kind": "html", "text": preview_html(text), "source": text, "truncated": len(data) > 250_000,
+                }
+            elif extension in {"csv", "tsv"}:
                 try:
                     preview = preview_table(text.removeprefix("\ufeff"), "," if extension == "csv" else "\t",
                                             len(data) > 250_000)

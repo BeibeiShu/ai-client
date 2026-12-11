@@ -247,8 +247,9 @@ non_presentation_parameters["properties"]["filename"]["pattern"] = (
 NON_PRESENTATION_DOCUMENT_TOOL = ToolDefinition(
     name=DOCUMENT_TOOL.name,
     description=(
-        "Create a requested downloadable text, spreadsheet, chart, Word, or PDF file, or derive a file "
+        "Create a requested downloadable HTML page, text file, spreadsheet, chart, Word, or PDF, or derive a file "
         "from eligible attachment IDs. Use text for written content, rows for tables, and points for charts. "
+        "For a webpage, use a .html filename and put the full HTML in text. "
         "Use edit with one source, merge for PDFs, split for PDF page selections, or extract/OCR to TXT. "
         "Page numbers start at one. For Word and PDF, put the title on the first line."
     ),

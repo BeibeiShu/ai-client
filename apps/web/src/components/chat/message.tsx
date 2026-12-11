@@ -336,6 +336,7 @@ export function FileAttachment({ id, name = "Attached document", size, expires, 
 
 function AttachmentPreview({ id, name }: { id: string; name: string }) {
   const [page, setPage] = useState(1);
+  const [showHtmlSource, setShowHtmlSource] = useState(false);
   const [loaded, setLoaded] = useState<{ page: number; preview: FilePreview }>();
   const [failure, setFailure] = useState<{ page: number; message: string }>();
   const [diagram, setDiagram] = useState("");
@@ -402,8 +403,29 @@ function AttachmentPreview({ id, name }: { id: string; name: string }) {
       {preview.truncated && <p className="text-xs text-muted-foreground">Download the file to see the full table.</p>}
     </div>
   );
-  if (preview.kind === "html") return <iframe title="HTML preview" sandbox="" srcDoc={preview.text}
-    className="min-h-[55vh] w-full rounded-lg border bg-white" />;
+  if (preview.kind === "html") return (
+    <div className="space-y-3">
+      <div role="group" aria-label="HTML view" className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" aria-pressed={!showHtmlSource} onClick={() => setShowHtmlSource(false)}>
+          Web preview
+        </Button>
+        <Button size="sm" variant="outline" aria-pressed={showHtmlSource} onClick={() => setShowHtmlSource(true)}>
+          Source
+        </Button>
+        <Button size="sm" variant="ghost" nativeButton={false}
+          render={<a href={fileUrl(id) + "?download=true"} download={name} />}>
+          <Download /> Download
+        </Button>
+      </div>
+      {preview.truncated && <p className="text-xs text-muted-foreground">Download the file to see the full HTML.</p>}
+      {showHtmlSource ? (
+        <pre className="max-h-[55vh] overflow-auto rounded-lg border bg-muted p-3 text-sm"><code>{preview.source}</code></pre>
+      ) : (
+        <iframe title="HTML preview" sandbox="" referrerPolicy="no-referrer" srcDoc={preview.text}
+          className="min-h-[55vh] w-full rounded-lg border bg-white" />
+      )}
+    </div>
+  );
   if (preview.kind === "markdown") return <RichText text={preview.text} />;
   if (preview.kind === "mermaid" || preview.kind === "svg") {
     const source = encodeURIComponent(preview.kind === "mermaid" ? diagram : preview.text);

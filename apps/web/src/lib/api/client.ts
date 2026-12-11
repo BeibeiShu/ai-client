@@ -100,7 +100,8 @@ const conversationPath = (id: string) => `/api/v1/conversations/${encodeURICompo
 export type FilePreview =
   | { kind: "pdf"; pages: number; image: string }
   | { kind: "table"; rows: string[][]; truncated: boolean }
-  | { kind: "text" | "markdown" | "html" | "mermaid" | "svg"; text: string };
+  | { kind: "html"; text: string; source: string; truncated: boolean }
+  | { kind: "text" | "markdown" | "mermaid" | "svg"; text: string };
 
 export const api = {
   previewFile: (id: string, page: number, signal: AbortSignal) =>
