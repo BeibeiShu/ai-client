@@ -7,11 +7,11 @@ import type { ModelAttribution } from "@/lib/api/stream";
 export type TurnAttachment = { id: string; kind: string; filename?: string } & RagMetadata;
 export type TurnOptions = Pick<ChatBody, "parent_message_id" | "regenerate_from_user_message_id">;
 
-type StreamingResponse = ModelAttribution & Pick<Message, "citations" | "total_tokens"> & { text: string; reasoning: string };
+type StreamingResponse = ModelAttribution & Pick<Message, "citations" | "total_tokens"> & { text: string; reasoning: string; stageLabel: string; finished: boolean };
 
 export function createStreamingResponse(reasoningEffort: Message["reasoning_effort"]) {
   let snapshot: StreamingResponse = {
-    text: "", reasoning: "", model_id: null, model_name: null, reasoning_effort: reasoningEffort, citations: null, total_tokens: null,
+    text: "", reasoning: "", stageLabel: "", finished: false, model_id: null, model_name: null, reasoning_effort: reasoningEffort, citations: null, total_tokens: null,
   };
   let text: string[] = [];
   let reasoning: string[] = [];
@@ -60,9 +60,18 @@ export function StreamingTurn({ content, files, options, response, stopping, onU
       </article>}
       <article className="min-w-0 max-w-full space-y-2">
         <AssistantModelBadge name={snapshot.model_name} effort={snapshot.reasoning_effort} />
-        {snapshot.reasoning && <ThoughtProcess text={snapshot.reasoning} streaming={!stopping} />}
-        {snapshot.text ? <RichText text={snapshot.text} streaming cleanCitations />
-          : <p role="status" className="text-sm text-muted-foreground">{stopping ? "Stopping…" : "Responding…"}</p>}
+        {snapshot.finished ? (snapshot.reasoning && <ThoughtProcess text={snapshot.reasoning} />) : (
+          <details open className="w-full rounded-lg border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+            <summary className="cursor-pointer select-none font-medium">
+              Thought process and retrieval
+              <span role="status" className={`ml-2 ${!snapshot.text && !stopping ? "motion-safe:animate-pulse" : ""}`}>
+                {stopping ? "Stopping…" : snapshot.stageLabel || "Thinking…"}
+              </span>
+            </summary>
+            {snapshot.reasoning && <p className="whitespace-pre-wrap pt-2 [overflow-wrap:anywhere]">{snapshot.reasoning}</p>}
+          </details>
+        )}
+        {snapshot.text && <RichText text={snapshot.text} streaming={!snapshot.finished} cleanCitations />}
         <Sources citations={snapshot.citations} />
         {snapshot.total_tokens !== null && <MessageUsage tokens={snapshot.total_tokens} />}
       </article>

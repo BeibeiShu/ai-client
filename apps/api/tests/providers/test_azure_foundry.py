@@ -196,7 +196,8 @@ def test_sse_url_citation_extraction_and_deduplication(build_adapter):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_search_context_retries_once_without_unsupported_parameter(build_adapter, stream):
+@pytest.mark.parametrize("override", [None, "high"])
+def test_search_context_retries_once_without_unsupported_parameter(build_adapter, stream, override):
     requests = []
 
     def handler(request):
@@ -215,7 +216,8 @@ def test_search_context_retries_once_without_unsupported_parameter(build_adapter
             )
         return httpx.Response(200, json=result)
 
-    adapter = build_adapter(search_context_size="medium", debug_search_queries=True, handler=handler)
+    options = {"search_context_size": override} if override else {}
+    adapter = build_adapter(debug_search_queries=True, handler=handler, **options)
     adapter.config.base_url = "HTTPS://UIT-OPENAI.services.ai.azure.com/OpenAI/V1///"
     request = _request(model="gpt-6.2-astra", web_search=True)
     if stream:
@@ -223,7 +225,7 @@ def test_search_context_retries_once_without_unsupported_parameter(build_adapter
     else:
         asyncio.run(adapter.chat(request))
     assert requests == [
-        [{"type": "web_search_preview", "search_context_size": "medium"}],
+        [{"type": "web_search_preview", "search_context_size": override or "medium"}],
         [{"type": "web_search_preview"}],
     ]
     assert adapter.search_queries == ["Ada Example university publications"]
@@ -517,3 +519,107 @@ def test_inline_image_is_serialized_as_input_image(build_adapter):
     assert body["input"][0]["content"] == [
         {"type": "input_image", "detail": "auto", "image_url": url},
     ]
+
+
+@pytest.mark.parametrize("effort", [None, "medium"])
+def test_stream_retries_without_summary_and_emits_web_search_progress(build_adapter, effort):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(400, json={"error": {
+                "code": "unsupported_parameter", "param": "reasoning.summary",
+            }})
+        events = [
+            ("response.web_search_call.in_progress", {}),
+            ("response.web_search_call.searching", {}),
+            ("response.web_search_call.completed", {}),
+            ("response.reasoning_summary_text.delta", {"delta": "Checked public sources."}),
+            ("response.output_text.delta", {"delta": "Answer"}),
+            ("response.completed", {"response": {"status": "completed", "output": []}}),
+        ]
+        return httpx.Response(200, text="".join(
+            f"event: {name}\ndata: {json.dumps(payload)}\n\n" for name, payload in events
+        ))
+
+    adapter = build_adapter(handler=handler)
+    request = _request(model="gpt-6.2-astra", reasoning_effort=effort)
+    events = _stream(adapter, request)
+
+    assert requests[0]["reasoning"]["summary"] == "auto"
+    assert requests[1].get("reasoning") == ({"effort": effort} if effort else None)
+    assert [event.stage for event in events if event.type == "status_delta"] == [
+        "searching", "searching", "search_completed",
+    ]
+    assert [event.delta for event in events if event.type == "reasoning_summary_delta"] == ["Checked public sources."]
+    assert events[-1].type == "message_end"
+
+
+
+def test_web_search_timing_pairs_calls_and_ignores_whitespace(build_adapter, monkeypatch):
+    from app.providers import azure_foundry
+
+    timings = []
+    monkeypatch.setattr(azure_foundry, "monotonic", iter([0, 1, 2, 3, 5, 7]).__next__)
+    monkeypatch.setattr(azure_foundry, "log_timing", lambda *args, **kwargs: timings.append((args, kwargs)))
+    events = [
+        ("web_search_call.in_progress", {"item_id": "first"}),
+        ("web_search_call.searching", {"item_id": "first"}),
+        ("web_search_call.searching", {"item_id": "second"}),
+        ("web_search_call.completed", {"item_id": "second"}),
+        ("output_text.delta", {"delta": " "}),
+        ("web_search_call.completed", {"item_id": "first"}),
+        ("web_search_call.completed", {"item_id": "unknown"}),
+        ("output_text.delta", {"delta": "Answer"}),
+        ("output_text.delta", {"delta": "."}),
+        ("completed", {"response": {"status": "completed", "output": []}}),
+    ]
+    adapter = build_adapter(handler=lambda _: httpx.Response(200, text="".join(
+        f"event: response.{name}\ndata: {json.dumps(payload)}\n\n" for name, payload in events
+    )))
+
+    assert _stream(adapter)[-1].type == "message_end"
+    assert timings == [
+        (("first_upstream_event_ms", 0), {"model": "gpt-6.2-astra-deployment", "profile": None}),
+        (("web_search", 3), {"call_id": "second", "ended": 5}),
+        (("web_search", 1), {"call_id": "first", "ended": 7}),
+        (("search_to_first_text", 7), {"call_id": "first"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "fields"),
+    [
+        ("http", ("stage=upstream_http", "status_code=429", "error_code=rate_limit")),
+        ("sse", ("stage=upstream_sse", "error_type=response.failed", "error_code=server")),
+        ("exception", ("stage=upstream_stream", "exception_class=ReadTimeout", "error_code=timeout")),
+    ],
+)
+def test_stream_failure_diagnostics_are_redacted(build_adapter, caplog, failure, fields):
+    from app.core.chat_timing import correlation_id
+
+    sentinel = "private-diagnostic-sentinel"
+
+    def handler(request):
+        if failure == "http":
+            return httpx.Response(429, json={"error": {"message": sentinel}})
+        if failure == "exception":
+            raise httpx.ReadTimeout(sentinel, request=request)
+        payload = {"response": {"error": {"code": "server_error", "message": sentinel}}}
+        return httpx.Response(200, text=f"event: response.failed\ndata: {json.dumps(payload)}\n\n")
+
+    caplog.set_level("INFO", logger="uvicorn.error")
+    token = correlation_id.set("diagnostic-test")
+    try:
+        events = _stream(
+            build_adapter(handler), _request(model=f"gpt-6.2-astra-{sentinel}", reasoning_effort="low"),
+        )
+    finally:
+        correlation_id.reset(token)
+
+    assert events[-1].type == "error"
+    assert all(field in caplog.text for field in fields)
+    assert "model=gpt-6.2-astra profile=low" in caplog.text
+    assert ("stage=first_upstream_event_ms" in caplog.text) == (failure == "sse")
+    assert sentinel not in caplog.text

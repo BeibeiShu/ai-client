@@ -131,7 +131,7 @@ def test_azure_native_web_search(
         body = json.loads(request.content)
         requests.append(body)
         tools = [tool for tool in body.get("tools", []) if tool["type"] != "function"]
-        assert tools == ([{"type": "web_search_preview", "search_context_size": "high"}] if search_enabled else [])
+        assert tools == ([{"type": "web_search_preview", "search_context_size": "medium"}] if search_enabled else [])
         if not body["stream"]:
             return httpx.Response(200, json=result)
         events = [
@@ -249,7 +249,7 @@ def test_chat_history_and_branch(chat_setup, migrated_database):
         "conversation_id": conversation, "content": content, "reasoning_effort": "high",
     }))
     assert [event for event, _ in events] == [
-        "message_start", "reasoning_summary_delta", "text_delta", "usage", "message_end", "done",
+        "message_start", "status_delta", "reasoning_summary_delta", "text_delta", "usage", "message_end", "done",
     ]
     start = events[0][1]
     for payload in (start, events[-1][1]):
@@ -777,12 +777,15 @@ def test_chat_image_runs_after_stream_finishes(
     image = PNG if transparent else b"\xff\xd8\xff\xe0test-jpeg"
 
     async def scripted(self, request):
-        tool = next(tool for tool in request.tools if tool.name == "generate_image")
-        assert tool.parameters["required"] == ["prompt"]
         if request.messages[-1].content[0].text == "Next message":
+            assert not request.tools
+            assert request.web_search
             yield TextDelta(delta="Ready")
             yield MessageEnd(finish_reason=FinishReason.STOP)
             return
+        tool = next(tool for tool in request.tools if tool.name == "generate_image")
+        assert tool.parameters["required"] == ["prompt"]
+        assert {tool.name for tool in request.tools} == {"generate_image"}
         yield ToolCallStart(call_id="image-call", name=tool.name)
         yield ToolCallArgumentsDelta(call_id="image-call", delta='{"prompt":')
         yield ToolCallArgumentsDelta(
@@ -1140,8 +1143,9 @@ def test_web_fetch_failed_events_precede_model_text(chat_setup, monkeypatch):
     monkeypatch.setattr("app.services.link_sources.retrieve_link", retrieve)
     events = frames(post_chat(client, create(client), f"{blocked} {success} {legacy} {blocked}"))
     names = [name for name, _ in events]
-    assert names[:3] == ["message_start", "web_fetch_failed", "web_fetch_failed"]
-    assert names.index("text_delta") > 2
+    assert names[:5] == ["message_start", "status_delta", "web_fetch_failed", "web_fetch_failed", "status_delta"]
+    assert [payload["stage"] for name, payload in events if name == "status_delta"] == ["reading_links", "thinking"]
+    assert names.index("text_delta") > 4
     assert names[-1] == "done"
     assert fetched == [blocked, success, legacy]
     assert [payload for name, payload in events if name == "web_fetch_failed"] == [
@@ -1170,3 +1174,25 @@ def test_web_fetch_failed_notice_construction_error_preserves_reply(chat_setup, 
     assert "text_delta" in names
     assert names[-2:] == ["message_end", "done"]
     assert "Could not construct web retrieval notice (ValueError)." in caplog.text
+
+
+@pytest.mark.parametrize(("capabilities", "requested", "expected"), [
+    ({"reasoning": True, "reasoning_efforts": ["low", "high"]}, None, "low"),
+    ({"reasoning": True, "reasoning_efforts": ["low", "high"]}, "high", "high"),
+    ({"reasoning": True, "reasoning_efforts": ["high"]}, None, None),
+    ({}, None, None),
+])
+def test_chat_defaults_to_low_when_supported(chat_setup, migrated_database, capabilities, requested, expected):
+    client, model_id, requests = chat_setup
+    with Session(migrated_database) as session:
+        session.get(AIModel, model_id).capabilities = capabilities
+        session.commit()
+
+    conversation = create(client)
+    events = frames(post_chat(client, conversation, reasoning_effort=requested))
+
+    assert requests[0].reasoning_effort == expected
+    assert events[0][1]["reasoning_effort"] == expected
+    detail = client.get(f"{CONVERSATIONS}/{conversation}").json()
+    assert detail["messages"][-1]["reasoning_effort"] == expected
+    assert detail["reasoning_effort"] == requested

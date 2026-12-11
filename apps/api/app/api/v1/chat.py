@@ -1,3 +1,4 @@
+from time import monotonic
 from typing import Annotated
 from uuid import UUID
 
@@ -17,9 +18,10 @@ async def chat(
     storage: Annotated[StorageBackend, Depends(get_storage)],
     user: CurrentUser,
 ) -> ChatStreamResponse:
+    started = monotonic()
     return ChatStreamResponse(
         session_factory(), request.app.state.provider_registry, user.id, conversation_id, body,
-        request.app.state.sync_broadcaster, storage, request.app.state.settings,
+        request.app.state.sync_broadcaster, storage, request.app.state.settings, started=started,
     )
 
 

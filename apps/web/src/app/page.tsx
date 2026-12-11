@@ -615,6 +615,9 @@ function ChatShell({ user, onUserChange, onSignOut }: {
           case "text_delta":
             response.append("text", event.delta);
             break;
+          case "status_delta":
+            response.publish({ stageLabel: event.label });
+            break;
           case "reasoning_summary_delta":
             response.append("reasoning", event.delta);
             break;
@@ -628,7 +631,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
     } catch (error) {
       if (!request.signal.aborted) failure = errorMessage(error);
     } finally {
-      response.publish();
+      response.publish({ finished: true });
       if (targetId && requested && !sync.signal.aborted) {
         try {
           const attempts = request.signal.aborted ? 12 : 1;

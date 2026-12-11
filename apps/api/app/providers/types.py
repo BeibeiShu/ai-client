@@ -110,6 +110,12 @@ class ReasoningSummaryDelta(BaseModel):
     delta: str
 
 
+class StatusDelta(BaseModel):
+    type: Literal["status_delta"] = "status_delta"
+    stage: Literal["reading_links", "thinking", "searching", "search_completed"]
+    label: str
+
+
 class ToolCallStart(BaseModel):
     type: Literal["tool_call_start"] = "tool_call_start"
     call_id: str
@@ -148,7 +154,7 @@ class ErrorEvent(BaseModel):
 
 
 StreamEvent = Annotated[
-    MessageStart | TextDelta | ReasoningSummaryDelta | ToolCallStart
+    MessageStart | TextDelta | ReasoningSummaryDelta | StatusDelta | ToolCallStart
     | ToolCallArgumentsDelta | ToolCallEnd | UsageEvent | CitationsEvent | MessageEnd | ErrorEvent,
     Field(discriminator="type"),
 ]

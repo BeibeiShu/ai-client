@@ -10,7 +10,7 @@ from hashlib import sha256
 from logging import getLogger
 from time import monotonic
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from anyio import CancelScope, create_task_group
 from fastapi.responses import StreamingResponse
@@ -25,6 +25,7 @@ from app.api.errors import APIError
 from app.api.v1.conversations import get_conversation_row
 from app.api.v1.messages import walk_branch
 from app.api.v1.models import available_provider
+from app.core.chat_timing import correlation_id, log_timing
 from app.core.config import Settings
 from app.db.models import (
     AIModel,
@@ -53,6 +54,7 @@ from app.providers.types import (
     MessageEnd,
     NeutralMessage,
     ReasoningSummaryDelta,
+    StatusDelta,
     TextDelta,
     TextPart,
     ToolCallArgumentsDelta,
@@ -82,6 +84,7 @@ from app.services.images import (
 from app.services.link_sources import (
     RetrievalOptions,
     classify_retrieval_error,
+    extract_links,
     link_context,
     source_retrieval_failed,
 )
@@ -116,6 +119,36 @@ PRESENTATION_EDIT_REFERENCE = re.compile(
     r"(?:\u5220|\u6539|\u79fb|\u589e|\u6362)[^\n]{0,8}\u9875|"
     r"\b(?:slide\s+\d+|backgrounds?|fonts?|colou?r schemes?)\b|"
     r"\b(?:remove|delete|reorder|add|change)\b[^\n]{0,30}\bslides?\b",
+    re.IGNORECASE,
+)
+
+
+ARTIFACT_REQUEST_PREFIX = r"^\s*(?:(?:please|(?:can|could|would) you|help me)[ \t]+)*"
+DOCUMENT_EDIT_REQUEST = re.compile(
+    ARTIFACT_REQUEST_PREFIX + r"(?:edit|revise|modify|update|change|restyle|reformat|convert|merge|split|extract)\b"
+    r"|^\s*(?:\u8bf7|\u5e2e\u6211)*(?:\u4fee\u6539|\u7f16\u8f91|\u66f4\u65b0|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)",
+    re.IGNORECASE,
+)
+DOCUMENT_REQUEST = re.compile(
+    ARTIFACT_REQUEST_PREFIX
+    + r"(?:create|generate|make|build|prepare|produce|write|save|export|download|give me|"
+    r"edit|revise|modify|update|change|restyle|reformat|convert|merge|split|extract|ocr)\b"
+    r"[^\n]{0,120}\b(?:files?|documents?|spreadsheets?|worksheets?|"
+    r"pdfs?|docx?|xlsx?|csv|tsv|markdown|mermaid|txt|html|charts?|plots?)\b"
+    r"(?![ \t]+(?:code|syntax|script|parser|generator|library|function|tests?)\b)"
+    r"|^\s*(?:\u8bf7|\u5e2e\u6211)*(?:\u751f\u6210|\u5236\u4f5c|\u521b\u5efa|\u5bfc\u51fa|\u4fdd\u5b58|"
+    r"\u4fee\u6539|\u7f16\u8f91|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)"
+    r"[^\n]{0,80}(?:\u6587\u6863|\u6587\u4ef6|\u7535\u5b50\u8868\u683c|pdf|docx?|xlsx?|csv|tsv)",
+    re.IGNORECASE,
+)
+IMAGE_REQUEST = re.compile(
+    ARTIFACT_REQUEST_PREFIX
+    + r"(?:(?:draw|paint|illustrate|visualize|visualise|sketch)\b(?![ \t]+(?:a conclusion|up)\b)"
+    r"|(?:create|generate|make|render|design|produce|give me)\b[^\n]{0,60}"
+    r"\b(?:image|picture|photo|illustration|artwork|logo|poster|icon)s?\b"
+    r"(?![ \t]+(?:code|script|parser|generator|library|function|tests?)\b))"
+    r"|^\s*(?:\u8bf7|\u5e2e\u6211)*(?:\u753b|\u7ed8\u5236|(?:\u751f\u6210|\u521b\u5efa|\u5236\u4f5c|\u8bbe\u8ba1)"
+    r"[^\n]{0,40}(?:\u56fe\u7247|\u56fe\u50cf|\u63d2\u753b|\u6d77\u62a5|\u7167\u7247|\u56fe\u6807|logo))",
     re.IGNORECASE,
 )
 
@@ -160,6 +193,7 @@ class Turn:
     presentation_edit_source_id: UUID | None = None
     document_image_ids: set[UUID] = field(default_factory=set)
     supports_tools: bool = False
+    reasoning_effort: Literal["low", "medium", "high"] | None = None
     started: float = field(default_factory=monotonic)
 
 
@@ -199,6 +233,10 @@ async def prepare_turn(
         if row is None:
             raise APIError(422, "invalid_model", "The chat model is unavailable.")
         model, provider = row
+        capabilities = merge_capabilities(get_builtin_capabilities(model.deployment_name), model.capabilities)
+        reasoning_effort = body.reasoning_effort
+        if reasoning_effort is None and capabilities.reasoning and "low" in (capabilities.reasoning_efforts or ()):
+            reasoning_effort = "low"
         files_by_id = {}
         if body.file_ids:
             files = await session.scalars(select(File).where(
@@ -210,9 +248,6 @@ async def prepare_turn(
             )
             if len(files_by_id) != len(body.file_ids) or used_file is not None:
                 raise APIError(422, "invalid_file", "A file is unavailable, duplicated, or already used.")
-            capabilities = merge_capabilities(
-                get_builtin_capabilities(model.deployment_name), model.capabilities
-            )
             if not capabilities.vision and any(
                 file.mime_type.startswith("image/") for file in files_by_id.values()
             ):
@@ -242,7 +277,7 @@ async def prepare_turn(
             id=uuid7(), conversation_id=conversation_id, parent_id=user_message_id,
             role="assistant", status="streaming",
             model_id=str(model.id), model_name=model.display_name,
-            reasoning_effort=body.reasoning_effort,
+            reasoning_effort=reasoning_effort,
         )
         session.add(assistant)
         await session.flush()
@@ -266,7 +301,7 @@ async def prepare_turn(
             model.display_name, model.deployment_name, system_prompt,
             conversation.project_id,
             ProviderConfig.model_validate(provider, from_attributes=True), broadcaster,
-            supports_tools=merge_capabilities(get_builtin_capabilities(model.deployment_name), model.capabilities).tools,
+            supports_tools=capabilities.tools, reasoning_effort=reasoning_effort,
         )
 
     if conversation.title != previous_title:
@@ -277,7 +312,7 @@ async def prepare_turn(
 
 async def build_request(
     sessions, turn: Turn, body: ChatBody, storage: StorageBackend, settings: Settings | None = None,
-    *, sources_out: list[dict] | None = None,
+    *, sources_out: list[dict] | None = None, reading_links: asyncio.Future[asyncio.Event] | None = None,
 ) -> ChatRequest:
     sources = ""
     async with sessions() as session:
@@ -468,8 +503,13 @@ async def build_request(
         timeout=settings.link_timeout_seconds,
         browser_enabled=settings.link_browser_enabled,
     ) if settings else None
+    link_limit = settings.link_fetch_limit if settings else 3
+    if reading_links is not None and extract_links(user_text, link_limit):
+        begin_retrieval = asyncio.Event()
+        reading_links.set_result(begin_retrieval)
+        await begin_retrieval.wait()
     link_instructions, web_sources = await link_context(
-        user_text, settings.link_fetch_limit if settings else 3, save_web_image, options=link_options,
+        user_text, link_limit, save_web_image, options=link_options,
         sources_out=sources_out,
     )
     if link_instructions:
@@ -479,7 +519,15 @@ async def build_request(
     if settings is not None:
         if presentation_request:
             tools.append(DOCUMENT_TOOL)
-        elif turn.supports_tools:
+        elif turn.supports_tools and (
+            DOCUMENT_REQUEST.match(user_text)
+            or (turn.document_source_ids and DOCUMENT_EDIT_REQUEST.match(user_text))
+            or any(
+                part.message_id == turn.user_message_id
+                and file is not None and part.type == "file"
+                for part, file, _ in parts
+            )
+        ):
             tools.append(NON_PRESENTATION_DOCUMENT_TOOL)
     if presentation_request:
         system_prompt += (
@@ -501,13 +549,13 @@ async def build_request(
     messages.insert(0, NeutralMessage(role="system", content=[TextPart(text=system_prompt)]))
     if (
         not presentation_request
-        and
-        settings is not None and image_configured(settings)
+        and IMAGE_REQUEST.match(user_text)
+        and settings is not None and image_configured(settings)
         and turn.deployment.startswith(("gpt-6.2-astra", "gpt-6.2-sol"))
     ):
         tools.append(IMAGE_TOOL)
     return ChatRequest(
-        model=turn.deployment, reasoning_effort=body.reasoning_effort, messages=messages, tools=tools or None,
+        model=turn.deployment, reasoning_effort=turn.reasoning_effort, messages=messages, tools=tools or None,
         required_tool=DOCUMENT_TOOL.name if presentation_request and tools else None,
         web_search=turn.supports_tools and not presentation_request,
     )
@@ -572,6 +620,15 @@ def frame(event: str, payload: str) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
+def status_frame(**status) -> str:
+    try:
+        event = StatusDelta(**status)
+        return frame(event.type, event.model_dump_json())
+    except Exception as error:  # noqa: BLE001 -- Progress is best effort.
+        logger.warning("Could not construct chat progress (%s).", type(error).__name__)
+        return ""
+
+
 async def stream_turn(
     sessions, registry: ProviderRegistry, turn: Turn, body: ChatBody, storage: StorageBackend,
     settings: Settings | None = None,
@@ -579,12 +636,14 @@ async def stream_turn(
     attribution = {
         "model_id": str(turn.model_id),
         "model_name": turn.model_name,
-        "reasoning_effort": body.reasoning_effort,
+        "reasoning_effort": turn.reasoning_effort,
     }
     start = {"type": "message_start", "user_message_id": str(turn.user_message_id),
              "assistant_message_id": str(turn.assistant_message_id), **attribution}
     yield frame("message_start", json.dumps(start))
-    upstream = pending = None
+    upstream = pending = preparation = None
+    failure_stage = "request_preparation"
+    timing_model = {"model": turn.deployment, "profile": turn.reasoning_effort}
     arguments: dict[str, list[str]] = {}
     completed_calls: dict[str, tuple[str, str]] = {}
     call_names: dict[str, str] = {}
@@ -593,7 +652,17 @@ async def stream_turn(
     previous_usage = None
     try:
         web_sources: list[dict] = []
-        request = await build_request(sessions, turn, body, storage, settings, sources_out=web_sources)
+        reading_links = asyncio.get_running_loop().create_future()
+        preparation = asyncio.create_task(build_request(
+            sessions, turn, body, storage, settings, sources_out=web_sources, reading_links=reading_links,
+        ))
+        await asyncio.wait({preparation, reading_links}, return_when=asyncio.FIRST_COMPLETED)
+        if reading_links.done():
+            notice = status_frame(stage="reading_links", label="Reading links…")
+            if notice:
+                yield notice
+            reading_links.result().set()
+        request = await preparation
         notified_urls: set[str] = set()
         for source in web_sources:
             try:
@@ -627,7 +696,11 @@ async def stream_turn(
             ) from None
         if turn.provider.credential_ref:
             resolver.resolve(turn.provider.credential_ref)
+        if notice := status_frame(stage="thinking", label="Thinking…"):
+            yield notice
+        failure_stage = "model_stream"
         turn.started = monotonic()
+        first_text_seen = False
         upstream = aiter(adapter.stream_chat(request))
         deadline = monotonic() + PING_INTERVAL
         while True:
@@ -638,6 +711,10 @@ async def stream_turn(
             event = pending.result()
             if isinstance(event, ErrorEvent):
                 raise event.error
+            if isinstance(event, StatusDelta):
+                if notice := status_frame(stage=event.stage, label=event.label):
+                    yield notice
+                continue
             if isinstance(event, CitationsEvent):
                 if turn.citations is None:
                     turn.citations = []
@@ -721,6 +798,9 @@ async def stream_turn(
             elif isinstance(event, TextDelta):
                 if requires_pptx:
                     continue
+                if not first_text_seen and event.delta.strip():
+                    first_text_seen = True
+                    log_timing("model_ttft", turn.started, **timing_model)
                 turn.text.append(event.delta)
             elif isinstance(event, ReasoningSummaryDelta):
                 turn.reasoning.append(event.delta)
@@ -738,6 +818,10 @@ async def stream_turn(
                 yield ": ping\n\n"
                 deadline = monotonic() + PING_INTERVAL
     except ProviderError as exc:
+        log_timing(
+            failure_stage, turn.started, outcome="error", error_type="provider",
+            exception_class=type(exc).__name__, error_code=exc.code.value, **timing_model,
+        )
         # Adapter-supplied messages can contain vendor response details.
         error = ProviderError(
             exc.code, f"The provider request failed ({exc.code.value}).", exc.retryable,
@@ -745,16 +829,23 @@ async def stream_turn(
         )
         await finish_turn(sessions, turn, "error", settings, error=error)
         yield frame("error", ErrorEvent(error=error).model_dump_json())
-    except Exception:  # noqa: BLE001 -- Keep unexpected adapter details out of the stream.
+    except Exception as exc:  # noqa: BLE001 -- Keep unexpected adapter details out of the stream.
+        log_timing(
+            failure_stage, turn.started, outcome="error", error_type="exception",
+            exception_class=type(exc).__name__, error_code=ProviderErrorCode.UNKNOWN.value,
+            **timing_model,
+        )
         error = ProviderError(ProviderErrorCode.UNKNOWN, "The chat stream failed.")
         await finish_turn(sessions, turn, "error", settings, error=error)
         yield frame("error", ErrorEvent(error=error).model_dump_json())
     finally:
         with CancelScope(shield=True):
-            if pending is not None and not pending.done():
-                pending.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await pending
+            for task in (preparation, pending):
+                if task is not None:
+                    if not task.done():
+                        task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await task
             close = getattr(upstream, "aclose", None)
             if close is not None:
                 await close()
@@ -766,8 +857,9 @@ class ChatStreamResponse(StreamingResponse):
     def __init__(
         self, sessions, registry, user_id: UUID, conversation_id, body,
         broadcaster: SyncBroadcaster, storage: StorageBackend | None = None,
-        settings: Settings | None = None,
+        settings: Settings | None = None, *, started: float | None = None,
     ):
+        self.started = started if started is not None else monotonic()
         self.settings = settings
         self.sessions = sessions
         self.registry = registry
@@ -779,6 +871,30 @@ class ChatStreamResponse(StreamingResponse):
         super().__init__((), headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        token = correlation_id.set(uuid4().hex)
+        outcome = "cancelled"
+        ended = None
+
+        async def timed_send(message) -> None:
+            nonlocal outcome, ended
+            await send(message)
+            with suppress(Exception):
+                if message["type"] == "http.response.body":
+                    body = message.get("body", b"")
+                    if body.startswith((b"event: done\n", b"event: error\n")):
+                        outcome = "done" if body.startswith(b"event: done\n") else "error"
+                        ended = monotonic()
+
+        try:
+            await self._send_turn(receive, timed_send)
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            log_timing("api_total", self.started, outcome=outcome, ended=ended)
+            correlation_id.reset(token)
+
+    async def _send_turn(self, receive: Receive, send: Send) -> None:
         # Wait for a definitive commit outcome even if cancellation arrives during preparation.
         preparation = asyncio.create_task(prepare_turn(
             self.sessions, self.user_id, self.conversation_id, self.chat_body, self.broadcaster,

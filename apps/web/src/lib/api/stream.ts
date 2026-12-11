@@ -1,4 +1,5 @@
 import { isTheme, type Theme } from "../theme";
+import { parseChatStatus, type ChatStatusEvent } from "./chat-status";
 import { ApiError, apiFetch, type ChatBody, type Message } from "./client";
 
 type Usage = {
@@ -41,6 +42,7 @@ function parseWebFetchFailed(data: string): WebFetchFailedEvent | undefined {
 
 export type ChatEvent =
   | WebFetchFailedEvent
+  | ChatStatusEvent
   | ({ type: "message_start"; user_message_id: string; assistant_message_id: string } & ModelAttribution)
   | { type: "text_delta" | "reasoning_summary_delta"; delta: string }
   | { type: "usage"; usage: Usage }
@@ -60,6 +62,11 @@ export async function streamChat(
     signal,
   });
   for await (const frame of readEvents(response)) {
+    if (frame.name === "status_delta") {
+      const event = parseChatStatus(frame.data);
+      if (event) onEvent(event);
+      continue;
+    }
     if (!["message_start", "text_delta", "reasoning_summary_delta", "usage", "message_end", "done", "error", "web_fetch_failed"].includes(frame.name)) continue;
     if (frame.name === "web_fetch_failed") {
       const event = parseWebFetchFailed(frame.data);

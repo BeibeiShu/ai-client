@@ -5,10 +5,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+
+from app.core.chat_timing import log_timing
 
 from .base import CredentialResolver, ProviderAdapter, ProviderConfig
 from .capabilities import get_builtin_capabilities
@@ -28,6 +31,7 @@ from .types import (
     ModelInfo,
     NeutralMessage,
     ReasoningSummaryDelta,
+    StatusDelta,
     StreamEvent,
     TextDelta,
     TextPart,
@@ -336,11 +340,12 @@ class AzureFoundryAdapter(ProviderAdapter):
             body["instructions"] = request.system_prompt
         if request.max_output_tokens is not None:
             body["max_output_tokens"] = request.max_output_tokens
-        if request.reasoning_effort is not None and (stream or capabilities.reasoning):
-            body["reasoning"] = {
-                "effort": request.reasoning_effort,
-                "summary": "auto",
-            }
+        if (stream and capabilities.reasoning) or (
+            request.reasoning_effort is not None and (stream or capabilities.reasoning)
+        ):
+            body["reasoning"] = {"summary": "auto"}
+            if request.reasoning_effort is not None:
+                body["reasoning"]["effort"] = request.reasoning_effort
         # Reasoning deployments do not receive sampling controls.
         if not capabilities.reasoning and "reasoning" not in body:
             for key in ("temperature", "top_p"):
@@ -360,7 +365,7 @@ class AzureFoundryAdapter(ProviderAdapter):
             and "/".join(filter(None, endpoint.path.lower().split("/"))) == "openai/v1"
         ):
             tool = {"type": "web_search_preview"}
-            size = self.config.extra_config.get("search_context_size", "high")
+            size = self.config.extra_config.get("search_context_size", "medium")
             if size in ("low", "medium", "high"):
                 tool["search_context_size"] = size
             body.setdefault("tools", []).append(tool)
@@ -390,29 +395,39 @@ class AzureFoundryAdapter(ProviderAdapter):
     ) -> AsyncIterator[httpx.Response]:
         body = self._request_body(request, stream=stream)
         search = next((tool for tool in body.get("tools", ()) if "search_context_size" in tool), None)
-        async with client.stream("POST", "responses", json=body) as response:
-            if response.status_code != 400 or search is None:
+        while True:
+            async with client.stream("POST", "responses", json=body) as response:
+                reasoning = body.get("reasoning", {})
+                if response.status_code == 400 and (search or "summary" in reasoning):
+                    await response.aread()
+                    try:
+                        details = response.json().get("error", {})
+                    except (ValueError, AttributeError):
+                        details = {}
+                    if not isinstance(details, dict):
+                        details = {}
+                    message = str(details.get("message", "")).lower()
+                    parameter = str(details.get("param", "")).lower()
+                    unsupported = details.get("code") in ("unsupported_parameter", "unknown_parameter") or any(
+                        phrase in message for phrase in (
+                            "not supported", "unsupported", "unknown parameter", "unknown field", "unrecognized",
+                        )
+                    )
+                    if unsupported:
+                        if search and (parameter.endswith("search_context_size") or "search_context_size" in message):
+                            del search["search_context_size"]
+                            search = None
+                            continue
+                        if "summary" in reasoning and (
+                            parameter in ("reasoning.summary", "reasoning[summary]", "summary")
+                            or "reasoning.summary" in message or "reasoning summary" in message
+                        ):
+                            del reasoning["summary"]
+                            if not reasoning:
+                                del body["reasoning"]
+                            continue
                 yield response
                 return
-            await response.aread()
-            try:
-                details = response.json().get("error", {})
-            except (ValueError, AttributeError):
-                details = {}
-            if not isinstance(details, dict):
-                details = {}
-            message = str(details.get("message", "")).lower()
-            parameter = str(details.get("param", ""))
-            names_size = parameter.endswith("search_context_size") or "search_context_size" in message
-            unsupported = details.get("code") in ("unsupported_parameter", "unknown_parameter") or any(
-                phrase in message for phrase in ("not supported", "unsupported", "unknown parameter", "unknown field", "unrecognized")
-            )
-            if not (names_size and unsupported):
-                yield response
-                return
-        del search["search_context_size"]
-        async with client.stream("POST", "responses", json=body) as response:
-            yield response
 
     def _client(self) -> httpx.AsyncClient:
         if not self.config.base_url:
@@ -529,6 +544,12 @@ class AzureFoundryAdapter(ProviderAdapter):
         )
 
     async def stream_chat(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
+        search_starts: dict[str, float] = {}
+        search_finished: tuple[str, float] | None = None
+        started = monotonic()
+        timing_model = {"model": request.model, "profile": request.reasoning_effort}
+        first_event_seen = False
+        first_text_seen = False
         calls: dict[str, str] = {}
         tool_called = False
         annotations: list[dict[str, Any]] = []
@@ -544,15 +565,39 @@ class AzureFoundryAdapter(ProviderAdapter):
             ):
                 error = await self._http_error(response)
                 if error is not None:
+                    log_timing(
+                        "upstream_http", started, outcome="error", error_type="http",
+                        status_code=response.status_code, error_code=error.code.value, **timing_model,
+                    )
                     yield ErrorEvent(error=error)
                     return
                 async for event, payload in _sse(response):
+                    if not first_event_seen:
+                        first_event_seen = True
+                        log_timing("first_upstream_event_ms", started, **timing_model)
                     if event == "response.created":
                         yield MessageStart()
                     elif event == "response.output_text.delta":
+                        if not first_text_seen and payload["delta"].strip():
+                            first_text_seen = True
+                            if search_finished is not None:
+                                call_id, finished = search_finished
+                                log_timing("search_to_first_text", finished, call_id=call_id)
                         yield TextDelta(delta=payload["delta"])
                     elif event == "response.reasoning_summary_text.delta":
                         yield ReasoningSummaryDelta(delta=payload["delta"])
+                    elif event in ("response.web_search_call.in_progress", "response.web_search_call.searching"):
+                        call_id = payload.get("item_id")
+                        if isinstance(call_id, str):
+                            search_starts.setdefault(call_id, monotonic())
+                        yield StatusDelta(stage="searching", label="Searching the public web…")
+                    elif event == "response.web_search_call.completed":
+                        call_id = payload.get("item_id")
+                        if isinstance(call_id, str) and (started := search_starts.pop(call_id, None)) is not None:
+                            finished = monotonic()
+                            search_finished = (call_id, finished)
+                            log_timing("web_search", started, call_id=call_id, ended=finished)
+                        yield StatusDelta(stage="search_completed", label="Web search completed. Thinking…")
                     elif event == "response.output_text.annotation.added":
                         annotations.append(payload["annotation"])
                     elif event in (
@@ -603,7 +648,12 @@ class AzureFoundryAdapter(ProviderAdapter):
                             or result.get("incomplete_details")
                             or result
                         )
-                        yield ErrorEvent(error=_response_error(details))
+                        error = _response_error(details)
+                        log_timing(
+                            "upstream_sse", started, outcome="error", error_type=event,
+                            status_code=response.status_code, error_code=error.code.value, **timing_model,
+                        )
+                        yield ErrorEvent(error=error)
                         return
             raise ProviderError(
                 ProviderErrorCode.NETWORK,
@@ -620,6 +670,12 @@ class AzureFoundryAdapter(ProviderAdapter):
             AttributeError,
         ) as exc:
             error = _client_error(exc)
+            log_timing(
+                "upstream_stream", started, outcome="error", error_type="exception",
+                exception_class=type(exc).__name__, error_code=error.code.value,
+                status_code=exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+                **timing_model,
+            )
         yield ErrorEvent(
             error=ProviderError(
                 error.code,
