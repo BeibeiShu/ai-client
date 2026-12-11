@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     link_max_redirects: int = Field(default=3, ge=0, le=3)
     link_timeout_seconds: float = Field(default=6, gt=0, le=20)
     link_browser_enabled: bool = False
+    openalex_mailto: str = ""
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
