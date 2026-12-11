@@ -27,8 +27,12 @@ test("renders a compact 403 notice with collapsed public search and upload guida
   }));
 
   assert.match(markup, /<details class=/);
-  assert.match(markup, /Could not read this page directly \(HTTP 403, site restricts automated access\)<\/summary>/);
-  assert.match(markup, /Public search can help fill in details/);
+  assert.doesNotMatch(markup, /<details[^>]*\bopen(?:=|[\s>])/);
+  assert.match(markup, /without a commercial scraping index or proxy and respects site access limits/);
+  assert.match(markup, /Direct page access is restricted by the site — using public search instead<\/summary>/);
+  assert.doesNotMatch(markup, /<summary\b[^]*?HTTP 403[^]*?<\/summary>/);
+  assert.match(markup, /<p class="text-xs">HTTP 403<\/p>/);
+  assert.match(markup, /Public search results supplement the answer/);
   assert.match(markup, /upload a PDF or screenshot/);
   assert.doesNotMatch(markup, /Verbose HTTP error|Try a public API/);
 });
