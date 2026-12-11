@@ -219,6 +219,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const customPrompt = Boolean(conversation?.system_prompt?.trim());
   const model = models.find(({ id }) => modelChoice?.conversationId === selection.id && id === modelChoice.modelId)
     ?? models.find(({ id }) => id === current?.conversation?.default_model_id)
+    ?? models.find(({ deployment_name }) => deployment_name === "gpt-6.2-sol")
     ?? models[0];
 
   const supportsReasoning = model?.capabilities.reasoning === true;

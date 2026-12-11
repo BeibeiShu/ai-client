@@ -224,14 +224,21 @@ async def prepare_turn(
             model_id = await session.scalar(
                 select(UserSettings.default_model_id).where(UserSettings.user_id == user_id)
             )
+        available_models = select(AIModel, Provider).join(Provider).where(
+            AIModel.is_enabled, Provider.is_enabled, available_provider(user_id),
+        )
         if model_id is None:
-            raise APIError(422, "model_required", "No chat model is configured.")
-        row = (await session.execute(select(AIModel, Provider).join(Provider).where(
-            AIModel.id == model_id, AIModel.is_enabled, Provider.is_enabled,
-            available_provider(user_id),
-        ))).one_or_none()
-        if row is None:
-            raise APIError(422, "invalid_model", "The chat model is unavailable.")
+            row = (await session.execute(
+                available_models.where(AIModel.deployment_name == "gpt-6.2-sol")
+                .order_by(AIModel.sort_order, AIModel.id)
+                .limit(1)
+            )).one_or_none()
+            if row is None:
+                raise APIError(422, "model_required", "No chat model is configured.")
+        else:
+            row = (await session.execute(available_models.where(AIModel.id == model_id))).one_or_none()
+            if row is None:
+                raise APIError(422, "invalid_model", "The chat model is unavailable.")
         model, provider = row
         capabilities = merge_capabilities(get_builtin_capabilities(model.deployment_name), model.capabilities)
         reasoning_effort = body.reasoning_effort

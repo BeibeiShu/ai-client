@@ -449,6 +449,25 @@ def test_chat_stops_on_cancellation_or_disconnect(
         assert usage.cost_estimate == Decimal("0.00295")
 
 
+def test_chat_defaults_to_sol_and_allows_explicit_astra(chat_setup, migrated_database):
+    client, astra_id, requests = chat_setup
+    with Session(migrated_database) as session:
+        astra = session.get(AIModel, astra_id)
+        astra.deployment_name = "gpt-6.2-astra"
+        session.add(AIModel(
+            provider_id=astra.provider_id, deployment_name="gpt-6.2-sol", display_name="Sol",
+        ))
+        session.scalar(select(UserSettings)).default_model_id = None
+        session.commit()
+
+    conversation = create(client)
+    assert frames(post_chat(client, conversation))[-1][0] == "done"
+    assert requests[-1].model == "gpt-6.2-sol"
+    assert requests[-1].reasoning_effort == "low"
+    assert frames(post_chat(client, conversation, model_id=str(astra_id)))[-1][0] == "done"
+    assert requests[-1].model == "gpt-6.2-astra"
+
+
 def test_pre_stream_errors_are_json(chat_setup, migrated_database):
     client, _, _ = chat_setup
     conversation = create(client)
