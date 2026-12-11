@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { api, ApiError, UNAUTHORIZED_EVENT, type ChatBody, type Conversation, type Message, type ProjectListItem, type User } from "@/lib/api/client";
-import { streamChat, subscribeToSync } from "@/lib/api/stream";
+import { streamChat, subscribeToSync, type ChatEvent } from "@/lib/api/stream";
 import { Sidebar } from "@/components/sidebar";
 import { CreateProjectDialog } from "@/components/create-project-dialog";
 import { PickProjectDialog } from "@/components/pick-project-dialog";
@@ -49,6 +49,42 @@ type Turn = {
   stopping: boolean;
 };
 type ActiveRequest = { request: AbortController; sync: AbortController };
+
+type WebFetchFailure = Extract<ChatEvent, { type: "web_fetch_failed" }>;
+type WebFetchNotices = { assistantId: string; failures: WebFetchFailure[] };
+
+const webFetchLabels: ReadonlyMap<string, string> = new Map([
+  ["blocked", "\u7ad9\u70b9\u62d2\u7edd\u81ea\u52a8\u8bbf\u95ee"],
+  ["rate_limited", "\u8bf7\u6c42\u8fc7\u4e8e\u9891\u7e41"],
+  ["timeout", "\u8bfb\u53d6\u8d85\u65f6"],
+  ["not_found", "\u9875\u9762\u4e0d\u5b58\u5728"],
+  ["server_error", "\u7ad9\u70b9\u670d\u52a1\u5f02\u5e38"],
+  ["policy_denied", "\u5b89\u5168\u7b56\u7565\u9650\u5236"],
+  ["empty_content", "\u9875\u9762\u6b63\u6587\u4e3a\u7a7a"],
+]);
+
+function WebFetchNoticeList({ failures }: { failures: WebFetchFailure[] }) {
+  return (
+    <div role="status" className="print:hidden space-y-2">
+      {failures.map(({ url, status_code, error_type, reason, suggested_next_step }) => {
+        const hasUploadSuggestion =
+          /paste.*(?:page )?text/i.test(suggested_next_step) &&
+          /upload.*(?:screenshot|PDF)/i.test(suggested_next_step);
+        return (
+          <div key={url} className="min-w-0 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm">
+            <p lang="zh" className="break-all font-medium text-destructive">
+              {"\u8be5\u94fe\u63a5\u672a\u80fd\u8bfb\u53d6\uff1a"}{url}{status_code !== null && `\uff08HTTP ${status_code}\uff09`}{"\uff1a"}
+              {webFetchLabels.get(error_type) ?? "\u8bfb\u53d6\u5931\u8d25"}
+            </p>
+            <p className="[overflow-wrap:anywhere]">{reason}</p>
+            <p className="[overflow-wrap:anywhere]">{suggested_next_step}</p>
+            {!hasUploadSuggestion && <p lang="zh">{"\u53ef\u4ee5\u7c98\u8d34\u9875\u9762\u6587\u5b57\u6216\u4e0a\u4f20\u622a\u56fe/PDF\u3002"}</p>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function threadKey(selection: Selection): ThreadKey {
   return selection.id ?? selection;
@@ -162,6 +198,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const [uploadedFiles, setUploadedFiles] = useState<Record<string, TurnAttachment>>({});
   const branchRequest = useRef(false);
   const [turns, setTurns] = useState(new Map<ThreadKey, Turn>());
+  const [webFetchNotices, setWebFetchNotices] = useState(new Map<ThreadKey, WebFetchNotices>());
   const [unread, setUnread] = useState(new Set<string>());
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
@@ -193,6 +230,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const messages = current?.messages;
   const actionsDisabled = !!turn || switchingBranch || messages?.at(-1)?.status === "streaming";
   const turnParent = turn?.options.regenerate_from_user_message_id ?? turn?.options.parent_message_id;
+  const notices = webFetchNotices.get(key);
   const visibleMessages = turnParent === undefined ? messages : messages?.slice(
     0, turnParent === null ? 0 : messages.findIndex(({ id }) => id === turnParent) + 1,
   );
@@ -447,7 +485,16 @@ function ChatShell({ user, onUserChange, onSignOut }: {
 
   useLayoutEffect(() => {
     if (!projectView && !jump && (turn || leafId)) scrollToLatest();
-  }, [turn, leafId, jump, selection, projectView, scrollToLatest]);
+  }, [turn, leafId, jump, selection, projectView, notices, scrollToLatest]);
+
+  function clearWebFetchNotices(thread: ThreadKey) {
+    setWebFetchNotices((previous) => {
+      if (!previous.has(thread)) return previous;
+      const next = new Map(previous);
+      next.delete(thread);
+      return next;
+    });
+  }
 
   async function switchBranch(messageId: string, target = selection, fromSearch = false) {
     if (!target.id || (!fromSearch && actionsDisabled) || active.current.has(target.id) || branchRequest.current) return;
@@ -455,6 +502,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
     branchRequest.current = true;
     threadRequest.current?.abort();
     setSwitchingBranch(true);
+    clearWebFetchNotices(id);
     saveThread(id, { sendError: "" });
     try {
       const { messages, ...conversation } = await api.selectBranch(id, messageId);
@@ -475,6 +523,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
     threadRequest.current?.abort();
     const controllers = { request: new AbortController(), sync: new AbortController() };
     active.current.set(key, controllers);
+    clearWebFetchNotices(key);
     followMessages.current = true;
     saveThread(key, { sendError: "" });
     setEditing(undefined);
@@ -541,6 +590,20 @@ function ChatShell({ user, onUserChange, onSignOut }: {
             assistantId = event.assistant_message_id;
             response.publish({ model_id: event.model_id, model_name: event.model_name, reasoning_effort: event.reasoning_effort });
             break;
+          case "web_fetch_failed": {
+            const noticeAssistantId = assistantId;
+            if (!noticeAssistantId || active.current.get(targetKey) !== controllers) break;
+            const noticeKey = targetKey;
+            setWebFetchNotices((previous) => {
+              const currentNotices = previous.get(noticeKey);
+              const failures = currentNotices?.assistantId === noticeAssistantId ? currentNotices.failures : [];
+              if (failures.some(({ url }) => url === event.url)) return previous;
+              return new Map(previous).set(noticeKey, {
+                assistantId: noticeAssistantId, failures: [...failures, event],
+              });
+            });
+            break;
+          }
           case "message_end":
             response.publish({ citations: event.citations, model_id: event.model_id, model_name: event.model_name, reasoning_effort: event.reasoning_effort });
             break;
@@ -828,6 +891,9 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                   const nextSibling = message.sibling_ids[message.sibling_index];
                   return (
                     <article key={message.id} ref={jump?.messageId === message.id ? jumpTarget : undefined} className={`min-w-0 ${exportIds.has(message.id) ? "" : "print:hidden"} ${message.role === "user" ? "ml-auto w-fit max-w-[90%] rounded-2xl bg-muted px-4 py-3 print:ml-0 print:w-full print:max-w-none print:px-0" : "max-w-full"}`}>
+                      {!turn && message.role === "assistant" && notices?.assistantId === message.id && (
+                        <div className="mb-2"><WebFetchNoticeList failures={notices.failures} /></div>
+                      )}
                       {message.role === "assistant" ? <AssistantModelBadge name={message.model_name} effort={message.reasoning_effort} /> : (
                         <h2 className="mb-1 text-xs font-semibold capitalize text-muted-foreground">{message.role === "user" ? "You" : message.role}</h2>
                       )}
@@ -925,6 +991,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                     </article>
                   );
                 })}
+                {turn && notices && <WebFetchNoticeList failures={notices.failures} />}
                 {turn && <StreamingTurn {...turn} onUpdate={scrollToLatest} />}
 
               </div>
