@@ -94,21 +94,20 @@ from app.services.sync import SyncBroadcaster
 
 PING_INTERVAL = 15
 logger = getLogger(__name__)
+CHINESE_ARTIFACT_PREFIX = r"^\s*(?:(?:\u8bf7|\u5e2e\u6211|\u80fd\u5426|\u53ef\u4ee5|\u80fd\u4e0d\u80fd)[ \t]*)*"
+CHINESE_ARTIFACT_ACTION = r"(?:\u751f\u6210|\u5236\u4f5c|\u521b\u5efa|\u7ed9\u6211|\u6574\u7406|\u5bfc\u51fa|\u4fdd\u5b58|\u505a|\u5199)"
+CHINESE_ARTIFACT_QUANTITY = r"[ \t]*(?:(?:[\u4e001]?[\u4e2a\u4efd\u5957\u5f20]|\u8fd9\u4efd|\u8be5)[ \t]*)?"
 PRESENTATION_REQUEST = re.compile(
     r"^\s*(?:(?:please|(?:can|could|would) you|help me)[ \t]+)*"
-    r"(?:create|generate|make|build|prepare|produce|edit|revise|modify|update|convert)\b"
+    r"(?:create|generate|make|build|prepare|produce|write|give me|put together|export|edit|revise|modify|update|convert)\b"
     r"[ \t]+(?:(?:a|an|the|this|my|our|new|existing)[ \t]+)*"
-    r"(?:pptx?|power[ \t]*point|presentation|slide[ \t]+deck|slides?)\b"
+    r"(?:pptx?|power[ \t]*point|presentations?|(?:slide[ \t]+)?decks?|slides?)(?![a-z0-9_])"
     r"(?![ \t]+(?:code|script|parser|generator|library|function|tests?)\b)"
-    r"|^\s*(?:(?:\u8bf7|\u5e2e\u6211|\u80fd\u5426)[ \t]*)*"
-    r"(?:\u751f\u6210|\u5236\u4f5c|\u505a|\u521b\u5efa|\u4fee\u6539|\u7f16\u8f91|\u66f4\u65b0)"
-    r"[ \t]*(?:(?:\u4e00\u4efd|\u4e00\u4e2a|\u4e00\u5957|\u8fd9\u4efd|\u8be5)[ \t]*)?"
-    r"(?:\u300a[^\u300b\r\n]+\u300b[ \t]*)?"
+    r"|" + CHINESE_ARTIFACT_PREFIX + r"(?:" + CHINESE_ARTIFACT_ACTION + r"|\u4fee\u6539|\u7f16\u8f91|\u66f4\u65b0)"
+    + CHINESE_ARTIFACT_QUANTITY
+    + r"(?:(?:\u300a[^\u300b\r\n]+\u300b|\u5173\u4e8e[^\n]{1,60}?\u7684)[ \t]*)?"
     r"(?:pptx?(?![a-z0-9_])|\u6f14\u793a\u6587\u7a3f|\u5e7b\u706f\u7247)"
-    r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))"
-    r"|^\s*(?:\u8bf7[ \t]*)?\u7ed9\u6211[ \t]*(?:\u4e00)?(?:\u4e2a|\u4efd|\u5957)?"
-    r"[ \t]*pptx?[ \t]*\u683c\u5f0f\u7684"
-    r"(?![^\r\n]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))",
+    r"(?![ \t]*(?:(?:\u683c\u5f0f\u7684[^\r\n]*|\u7684)?(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5)))",
     re.IGNORECASE,
 )
 
@@ -134,11 +133,13 @@ DOCUMENT_REQUEST = re.compile(
     + r"(?:create|generate|make|build|prepare|produce|write|save|export|download|give me|"
     r"edit|revise|modify|update|change|restyle|reformat|convert|merge|split|extract|ocr)\b"
     r"[^\n]{0,120}\b(?:files?|documents?|spreadsheets?|worksheets?|"
-    r"pdfs?|docx?|xlsx?|csv|tsv|markdown|mermaid|txt|html|charts?|plots?)\b"
+    r"pdfs?|word|excel|docx?|xlsx?|csv|tsv|markdown|mermaid|txt|html|charts?|plots?)\b"
     r"(?![ \t]+(?:code|syntax|script|parser|generator|library|function|tests?)\b)"
-    r"|^\s*(?:\u8bf7|\u5e2e\u6211)*(?:\u751f\u6210|\u5236\u4f5c|\u521b\u5efa|\u5bfc\u51fa|\u4fdd\u5b58|"
-    r"\u4fee\u6539|\u7f16\u8f91|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)"
-    r"[^\n]{0,80}(?:\u6587\u6863|\u6587\u4ef6|\u7535\u5b50\u8868\u683c|pdf|docx?|xlsx?|csv|tsv)",
+    r"|" + CHINESE_ARTIFACT_PREFIX
+    + r"(?:" + CHINESE_ARTIFACT_ACTION + r"|\u4fee\u6539|\u7f16\u8f91|\u8f6c\u6362|\u5408\u5e76|\u62c6\u5206)"
+    + r"[^\n]{0,80}?(?:\u6587\u6863|\u6587\u4ef6|\u8868\u683c|\u62a5\u544a[ \t]*\u5bfc\u51fa|"
+    r"(?<![a-z0-9_])(?:word|excel|pdf|docx?|xlsx?|csv|tsv)(?![a-z0-9_]))"
+    r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))",
     re.IGNORECASE,
 )
 IMAGE_REQUEST = re.compile(
@@ -147,8 +148,13 @@ IMAGE_REQUEST = re.compile(
     r"|(?:create|generate|make|render|design|produce|give me)\b[^\n]{0,60}"
     r"\b(?:image|picture|photo|illustration|artwork|logo|poster|icon)s?\b"
     r"(?![ \t]+(?:code|script|parser|generator|library|function|tests?)\b))"
-    r"|^\s*(?:\u8bf7|\u5e2e\u6211)*(?:\u753b|\u7ed8\u5236|(?:\u751f\u6210|\u521b\u5efa|\u5236\u4f5c|\u8bbe\u8ba1)"
-    r"[^\n]{0,40}(?:\u56fe\u7247|\u56fe\u50cf|\u63d2\u753b|\u6d77\u62a5|\u7167\u7247|\u56fe\u6807|logo))",
+    r"|" + CHINESE_ARTIFACT_PREFIX
+    + r"(?:\u753b|\u7ed8\u5236|\u8bbe\u8ba1|" + CHINESE_ARTIFACT_ACTION + r")"
+    + CHINESE_ARTIFACT_QUANTITY
+    + r"(?:\u56fe\u7247|\u56fe\u50cf|\u63d2\u753b|\u6d77\u62a5|\u7167\u7247|\u56fe\u6807|logo(?![a-z0-9_]))"
+    r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))"
+    r"|" + CHINESE_ARTIFACT_PREFIX
+    + r"(?:\u753b|\u7ed8\u5236)[ \t]*[\u4e001]?[\u5f20\u5e45\u4e2a]",
     re.IGNORECASE,
 )
 
@@ -511,7 +517,8 @@ async def build_request(
         browser_enabled=settings.link_browser_enabled,
     ) if settings else None
     link_limit = settings.link_fetch_limit if settings else 3
-    if reading_links is not None and extract_links(user_text, link_limit):
+    has_links = bool(extract_links(user_text, link_limit))
+    if reading_links is not None and has_links:
         begin_retrieval = asyncio.Event()
         reading_links.set_result(begin_retrieval)
         await begin_retrieval.wait()
@@ -561,10 +568,11 @@ async def build_request(
         and turn.deployment.startswith(("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-luna"))
     ):
         tools.append(IMAGE_TOOL)
+    web_search = turn.supports_tools and (not presentation_request or has_links)
     return ChatRequest(
         model=turn.deployment, reasoning_effort=turn.reasoning_effort, messages=messages, tools=tools or None,
-        required_tool=DOCUMENT_TOOL.name if presentation_request and tools else None,
-        web_search=turn.supports_tools and not presentation_request,
+        required_tool=DOCUMENT_TOOL.name if presentation_request and tools and not web_search else None,
+        web_search=web_search,
     )
 
 

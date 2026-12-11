@@ -8,19 +8,31 @@ import pytest
 from app.services import chat
 
 
-@pytest.mark.parametrize(("prompt", "expected"), [
-    ("Explain MQTT QoS 0, 1, and 2", set()),
-    ("How do I generate an image with Python?", set()),
-    ("Create an image generator in Python", set()),
-    ("Explain the PDF file format", set()),
-    ("Generate a downloadable PDF", {"document_file"}),
-    ("Could you create a spreadsheet with these figures?", {"document_file"}),
-    ("Draw a cabin under the aurora", {"generate_image"}),
-    ("Generate an image", {"generate_image"}),
-    ("Create a PPTX from these notes", {"document_file"}),
+@pytest.mark.parametrize(("prompt", "expected", "is_presentation"), [
+    ("Explain MQTT QoS 0, 1, and 2", set(), False),
+    ("How do I generate an image with Python?", set(), False),
+    ("Create an image generator in Python", set(), False),
+    ("Explain the PDF file format", set(), False),
+    ("Generate a downloadable PDF", {"document_file"}, False),
+    ("Could you create a spreadsheet with these figures?", {"document_file"}, False),
+    ("Draw a cabin under the aurora", {"generate_image"}, False),
+    ("Generate an image", {"generate_image"}, False),
+    ("Create a PPTX from these notes", {"document_file"}, True),
+    ("Give me a deck about MQTT", {"document_file"}, True),
+    ("\u5199\u4e2a\u6f14\u793a\u6587\u7a3f\u8bb2\u4e00\u4e0bMQTT", {"document_file"}, True),
+    ("\u7ed9\u6211\u4e00\u4e2a ppt \u8bb2\u4e00\u4e0b \u8fd9\u4e2a\u94fe\u63a5\u91cc\u7684\u5185\u5bb9 https://example.com/mqtt", {"document_file"}, True),
+    ("\u505a\u4e2aPPT\u4ecb\u7ecdMQTT", {"document_file"}, True),
+    ("\u7ed9\u6211\u4e00\u4e2aWord\u6587\u6863", {"document_file"}, False),
+    ("\u6574\u7406\u6210Excel\u8868\u683c", {"document_file"}, False),
+    ("\u8bf7\u5e2e\u6211\u751f\u6210PDF\u62a5\u544a", {"document_file"}, False),
+    ("\u753b\u4e00\u5f20\u6781\u5149\u4e0b\u7684\u5c0f\u6728\u5c4b", {"generate_image"}, False),
+    ("\u5e2e\u6211\u505a\u4e2a\u6d77\u62a5", {"generate_image"}, False),
+    ("\u751f\u6210\u56fe\u7247", {"generate_image"}, False),
+    ("\u89e3\u91ca\u4e00\u4e0bMQTT\u7684QoS", set(), False),
+    ("PPT\u548cPDF\u6709\u4ec0\u4e48\u533a\u522b\uff1f", set(), False),
 ])
 @pytest.mark.parametrize("deployment", ["gpt-6.2-sol", "gpt-6.2-luna"])
-def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expected, deployment):
+def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expected, is_presentation, deployment):
     message_id = uuid4()
     part = SimpleNamespace(message_id=message_id, type="text", text_content=prompt, data={})
     branch = [SimpleNamespace(id=message_id, status="complete", role="user")]
@@ -29,6 +41,11 @@ def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expe
     session.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: [(part, None, None)]))
     monkeypatch.setattr(chat, "walk_branch", AsyncMock(return_value=branch))
     monkeypatch.setattr(chat, "image_configured", lambda settings: True)
+    has_link = "https://" in prompt
+    if has_link:
+        monkeypatch.setattr(chat, "link_context", AsyncMock(return_value=(
+            "Use public web search for the blocked link.", "Original access returned HTTP 403.",
+        )))
     turn = chat.Turn(
         conversation_id=uuid4(), user_id=uuid4(), user_message_id=message_id,
         assistant_message_id=uuid4(), model_id=uuid4(), model_name="Example",
@@ -46,6 +63,8 @@ def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expe
 
     assert {tool.name for tool in request.tools or ()} == expected
     assert request.reasoning_effort == "low"
-    is_presentation = prompt.startswith("Create a PPTX")
-    assert request.web_search is not is_presentation
-    assert request.required_tool == ("document_file" if is_presentation else None)
+    assert request.web_search is (not is_presentation or has_link)
+    assert request.required_tool == ("document_file" if is_presentation and not has_link else None)
+    if has_link:
+        assert "MUST call document_file" in request.messages[0].content[0].text
+        chat.link_context.assert_awaited_once()
