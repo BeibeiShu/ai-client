@@ -869,11 +869,11 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                   const nextSibling = message.sibling_ids[message.sibling_index];
                   return (
                     <article key={message.id} ref={jump?.messageId === message.id ? jumpTarget : undefined} className={`min-w-0 ${exportIds.has(message.id) ? "" : "print:hidden"} ${message.role === "user" ? "ml-auto w-fit max-w-[90%] rounded-2xl bg-muted px-4 py-3 print:ml-0 print:w-full print:max-w-none print:px-0" : "max-w-full"}`}>
-                      {!turn && message.role === "assistant" && notices?.assistantId === message.id && (
-                        <div className="mb-2"><WebFetchNoticeList failures={notices.failures} /></div>
-                      )}
                       {message.role === "assistant" ? <AssistantModelBadge name={message.model_name} effort={message.reasoning_effort} /> : (
                         <h2 className="mb-1 text-xs font-semibold capitalize text-muted-foreground">{message.role === "user" ? "You" : message.role}</h2>
+                      )}
+                      {!turn && message.role === "assistant" && notices?.assistantId === message.id && (
+                        <div className="mb-2"><WebFetchNoticeList failures={notices.failures} /></div>
                       )}
                       {message.status === "error" && <p role="alert" className="my-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">This message failed to complete.</p>}
                       {message.status === "stopped" && <p className="mb-2 text-xs text-muted-foreground">Response stopped</p>}
@@ -971,8 +971,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                     </article>
                   );
                 })}
-                {turn && notices && <WebFetchNoticeList failures={notices.failures} />}
-                {turn && <StreamingTurn {...turn} onUpdate={scrollToLatest} />}
+                {turn && <StreamingTurn {...turn} webFetchFailures={notices?.failures} onUpdate={scrollToLatest} />}
 
               </div>
             )}

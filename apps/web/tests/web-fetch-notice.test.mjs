@@ -32,3 +32,43 @@ test("renders a compact 403 notice with collapsed public search and upload guida
   assert.match(markup, /upload a PDF or screenshot/);
   assert.doesNotMatch(markup, /Verbose HTTP error|Try a public API/);
 });
+
+test("places fetch failures inside the active assistant article before the first text delta", () => {
+  const streamingSource = readFileSync(new URL("../src/components/chat/streaming-turn.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(streamingSource, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+  });
+  const streaming = { exports: {} };
+  const require = createRequire(import.meta.url);
+  const dependencies = {
+    "./message": {
+      AssistantModelBadge: ({ name }) => createElement("h2", null, name),
+      Sources: () => null,
+    },
+    "./web-fetch-notice": component.exports,
+  };
+  new Function("require", "module", "exports", outputText)(
+    (name) => dependencies[name] ?? require(name), streaming, streaming.exports,
+  );
+  const { createStreamingResponse, StreamingTurn } = streaming.exports;
+  const response = createStreamingResponse(null);
+  response.publish({ model_name: "Test model" });
+  const markup = renderToStaticMarkup(createElement(StreamingTurn, {
+    content: "Read this page", files: [], options: {}, response, stopping: false,
+    onUpdate() {},
+    webFetchFailures: [{ url: "https://example.org/", status_code: 403, error_type: "blocked" }],
+  }));
+  const articles = markup.match(/<article\b[^>]*>.*?<\/article>/g);
+  assert.equal(articles.length, 2);
+  assert.doesNotMatch(articles[0], /HTTP 403/);
+  assert.match(articles[1], /<h2>Test model<\/h2>.*HTTP 403.*Thought process and retrieval/);
+  assert.equal(markup.match(/HTTP 403/g).length, 1);
+});
+
+test("routes notices through the active card and the matching saved assistant article", () => {
+  const page = readFileSync(new URL("../src/app/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /<StreamingTurn \{\.\.\.turn\} webFetchFailures=\{notices\?\.failures\}/);
+  assert.match(page, /<article key=\{message\.id\}[^\n]*>\s*\{message\.role === "assistant" \? <AssistantModelBadge[^]*?\{!turn && message\.role === "assistant" && notices\?\.assistantId === message\.id && \(\s*<div[^\n]*><WebFetchNoticeList failures=\{notices\.failures\}/);
+  assert.equal(page.match(/<WebFetchNoticeList\b/g).length, 1);
+  assert.match(page, /failures\.some\(\(\{ url \}\) => url === event\.url\)/);
+});

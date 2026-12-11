@@ -1,6 +1,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
 import { AssistantModelBadge, Attachment, MessageUsage, RichText, Sources, ThoughtProcess, type RagMetadata } from "./message";
+import { WebFetchNoticeList, type WebFetchFailure } from "./web-fetch-notice";
 import type { ChatBody, Message } from "@/lib/api/client";
 import type { ModelAttribution } from "@/lib/api/stream";
 
@@ -41,16 +42,17 @@ export function createStreamingResponse(reasoningEffort: Message["reasoning_effo
   };
 }
 
-export function StreamingTurn({ content, files, options, response, stopping, onUpdate }: {
+export function StreamingTurn({ content, files, options, response, stopping, webFetchFailures, onUpdate }: {
   content: string;
   files: TurnAttachment[];
   options: TurnOptions;
   response: ReturnType<typeof createStreamingResponse>;
   stopping: boolean;
+  webFetchFailures?: WebFetchFailure[];
   onUpdate: () => void;
 }) {
   const snapshot = useSyncExternalStore(response.subscribe, response.getSnapshot, response.getSnapshot);
-  useLayoutEffect(() => onUpdate(), [snapshot, onUpdate]);
+  useLayoutEffect(() => onUpdate(), [snapshot, webFetchFailures, onUpdate]);
   return (
     <>
       {!options.regenerate_from_user_message_id && <article className="ml-auto w-fit min-w-0 max-w-[90%] space-y-2 rounded-2xl bg-muted px-4 py-3">
@@ -60,6 +62,7 @@ export function StreamingTurn({ content, files, options, response, stopping, onU
       </article>}
       <article className="min-w-0 max-w-full space-y-2">
         <AssistantModelBadge name={snapshot.model_name} effort={snapshot.reasoning_effort} />
+        {webFetchFailures && <WebFetchNoticeList failures={webFetchFailures} />}
         {snapshot.finished ? (snapshot.reasoning && <ThoughtProcess text={snapshot.reasoning} />) : (
           <details open className="w-full rounded-lg border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
             <summary className="cursor-pointer select-none font-medium">
