@@ -61,6 +61,8 @@ CONVERSATIONS = "/api/v1/conversations"
 
 @pytest.mark.parametrize(("prompt", "expected"), [
     ("Create a PPTX from these notes", True),
+    ("\u7ed9\u6211\u4e2appt\u683c\u5f0f\u7684 \u673a\u5668\u4eba\u8bfe\u4ef6\u6a21\u7248", True),
+    ("\u7ed9\u6211\u4e2appt\u683c\u5f0f\u7684\u8bfe\u4ef6\u751f\u6210\u811a\u672c", False),
     ("\u8bf7\u5e2e\u6211\u751f\u6210\u4e00\u4efd\u300aCodex \u5b89\u88c5\u300b\u6f14\u793a\u6587\u7a3f PPT", True),
     ("\u8bf7\u5e2e\u6211\u5199\u751f\u6210PPT\u7684\u811a\u672c", False),
     ('from pptx import Presentation\nPresentation().save("deck.pptx")', False),
@@ -505,7 +507,7 @@ def test_chat_can_serve_a_copied_web_image(chat_setup, file_storage, monkeypatch
     page_url = "https://example.test/article"
     saved_urls = []
 
-    async def link_context(text, limit, save_image):
+    async def link_context(text, limit, save_image, *, options, sources_out=None):
         assert text == page_url
         render_url = await save_image(PNG, "image/png", "png")
         assert render_url is not None
@@ -872,31 +874,35 @@ def test_chat_limits_web_citations_to_fetched_sources(chat_setup, monkeypatch):
     conversation = create(client)
     fetched = []
 
-    async def fetch(url, save_image):
+    async def fetch(url, save_image, options):
         fetched.append(url.host)
-        if url.host == "success.test":
-            return {"url": "https://success.test/article", "title": "Article", "text": "Fetched excerpt"}
-        return None
+        success = url.host == "success.test"
+        return {
+            "original_url": str(url), "final_url": str(url), "url": str(url),
+            "title": "Article" if success else "", "text": "Fetched excerpt" if success else "",
+            "http_status": 200 if success else 403, "method": "httpx",
+            "outcome": "success" if success else "failed", "warnings": [] if success else ["HTTP 403"],
+        }
 
-    monkeypatch.setattr("app.services.link_sources.fetch_link", fetch)
+    monkeypatch.setattr("app.services.link_sources.retrieve_link", fetch)
     content = "Read https://success.test/article, https://success.test/article and https://failure.test."
     events = frames(post_chat(client, conversation, content))
     assert events[-1][0] == "done"
     assert sorted(fetched) == ["failure.test", "success.test"]
     system, user = requests[-1].messages
-    assert "use only URLs listed" in system.content[0].text
-    assert "Retrieved 1 distinct web sources from 2 attempted links" in system.content[0].text
+    assert "exact final URL" in system.content[0].text
+    assert "never claim to have read the page" in system.content[0].text
     assert user.content[0].text == content
-    assert json.loads(user.content[1].text.split("\n", 1)[1]) == [
-        {"url": "https://success.test/article", "title": "Article", "text": "Fetched excerpt"},
+    sources = json.loads(user.content[1].text.split("\n", 1)[1])
+    assert [(source["outcome"], source["text"]) for source in sources] == [
+        ("success", "Fetched excerpt"), ("failed", ""),
     ]
 
     content = "Read https://failure.test and https://other-failure.test."
     assert frames(post_chat(client, conversation, content))[-1][0] == "done"
-    system, *_, user = requests[-1].messages
-    assert "Retrieved 0 distinct web sources from 2 attempted links" in system.content[0].text
-    assert "say that no readable excerpts were retrieved" in system.content[0].text
-    assert user.content[1].text.endswith("\n[]")
+    user = requests[-1].messages[-1]
+    sources = json.loads(user.content[1].text.split("\n", 1)[1])
+    assert [source["outcome"] for source in sources] == ["failed", "failed"]
 
 
 @pytest.mark.parametrize(("filename", "inputs", "expected", "preview"), [
@@ -1108,3 +1114,56 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
 
     response = post_chat(client, conversation, "Revise it")
     assert "What would you like to revise?" in response.text
+
+
+def test_web_fetch_failed_events_precede_model_text(chat_setup, monkeypatch):
+    client, _, _ = chat_setup
+    blocked = "https://blocked.test/"
+    success = "https://success.test/"
+    legacy = "https://legacy.test/"
+    sources = {
+        blocked: {"url": "https://redirected.test/", "original_url": blocked,
+                  "content_retrieved": False, "status_code": 403, "error_type": "blocked",
+                  "reason": "Access denied.", "suggested_next_step": "Paste the page text."},
+        success: {"url": success, "content_retrieved": True, "http_status": 403},
+        legacy: {"url": legacy, "outcome": "failed"},
+    }
+    fetched = []
+
+    async def retrieve(url, save_image, options):
+        fetched.append(str(url))
+        return sources[str(url)]
+
+    monkeypatch.setattr("app.services.link_sources.retrieve_link", retrieve)
+    events = frames(post_chat(client, create(client), f"{blocked} {success} {legacy} {blocked}"))
+    names = [name for name, _ in events]
+    assert names[:3] == ["message_start", "web_fetch_failed", "web_fetch_failed"]
+    assert names.index("text_delta") > 2
+    assert names[-1] == "done"
+    assert fetched == [blocked, success, legacy]
+    assert [payload for name, payload in events if name == "web_fetch_failed"] == [
+        {"type": "web_fetch_failed", "url": blocked, "status_code": 403, "error_type": "blocked",
+         "reason": "Access denied.", "suggested_next_step": "Paste the page text."},
+        {"type": "web_fetch_failed", "url": legacy, "status_code": None, "error_type": "server_error",
+         "reason": "The page could not be retrieved.",
+         "suggested_next_step": "Try another public source. You can also paste the page text or upload a screenshot or PDF."},
+    ]
+
+
+def test_web_fetch_failed_notice_construction_error_preserves_reply(chat_setup, monkeypatch, caplog):
+    client, _, _ = chat_setup
+
+    async def retrieve(url, save_image, options):
+        return {"url": str(url), "http_status": 403, "outcome": "failed"}
+
+    def fail_notice(status):
+        raise ValueError("Simulated notice construction failure")
+
+    monkeypatch.setattr("app.services.link_sources.retrieve_link", retrieve)
+    monkeypatch.setattr(chat_service, "classify_retrieval_error", fail_notice)
+    events = frames(post_chat(client, create(client), "Read https://blocked.test/"))
+    names = [name for name, _ in events]
+    assert "web_fetch_failed" not in names
+    assert "text_delta" in names
+    assert names[-2:] == ["message_end", "done"]
+    assert "Could not construct web retrieval notice (ValueError)." in caplog.text
