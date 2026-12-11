@@ -10,7 +10,37 @@ type Usage = {
 
 export type ModelAttribution = Pick<Message, "model_id" | "model_name" | "reasoning_effort">;
 
+type WebFetchFailedEvent = {
+  type: "web_fetch_failed";
+  url: string;
+  status_code: number | null;
+  error_type: string;
+  reason: string;
+  suggested_next_step: string;
+};
+
+function parseWebFetchFailed(data: string): WebFetchFailedEvent | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  const event = value as Partial<WebFetchFailedEvent>;
+  if (
+    event.type !== "web_fetch_failed" ||
+    typeof event.url !== "string" ||
+    (event.status_code !== null && !Number.isInteger(event.status_code)) ||
+    typeof event.error_type !== "string" ||
+    typeof event.reason !== "string" ||
+    typeof event.suggested_next_step !== "string"
+  ) return;
+  return event as WebFetchFailedEvent;
+}
+
 export type ChatEvent =
+  | WebFetchFailedEvent
   | ({ type: "message_start"; user_message_id: string; assistant_message_id: string } & ModelAttribution)
   | { type: "text_delta" | "reasoning_summary_delta"; delta: string }
   | { type: "usage"; usage: Usage }
@@ -30,7 +60,12 @@ export async function streamChat(
     signal,
   });
   for await (const frame of readEvents(response)) {
-    if (!["message_start", "text_delta", "reasoning_summary_delta", "usage", "message_end", "done", "error"].includes(frame.name)) continue;
+    if (!["message_start", "text_delta", "reasoning_summary_delta", "usage", "message_end", "done", "error", "web_fetch_failed"].includes(frame.name)) continue;
+    if (frame.name === "web_fetch_failed") {
+      const event = parseWebFetchFailed(frame.data);
+      if (event) onEvent(event);
+      continue;
+    }
     const event = JSON.parse(frame.data) as ChatEvent;
     if (event.type !== frame.name) throw new Error("Invalid chat stream event.");
     onEvent(event);

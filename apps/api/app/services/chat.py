@@ -79,7 +79,12 @@ from app.services.images import (
     image_configured,
     image_tasks,
 )
-from app.services.link_sources import link_context
+from app.services.link_sources import (
+    RetrievalOptions,
+    classify_retrieval_error,
+    link_context,
+    source_retrieval_failed,
+)
 from app.services.rag import embed_texts, retrieve_chunks
 from app.services.storage import StorageBackend, get_storage
 from app.services.sync import SyncBroadcaster
@@ -97,7 +102,10 @@ PRESENTATION_REQUEST = re.compile(
     r"[ \t]*(?:(?:\u4e00\u4efd|\u4e00\u4e2a|\u4e00\u5957|\u8fd9\u4efd|\u8be5)[ \t]*)?"
     r"(?:\u300a[^\u300b\r\n]+\u300b[ \t]*)?"
     r"(?:pptx?(?![a-z0-9_])|\u6f14\u793a\u6587\u7a3f|\u5e7b\u706f\u7247)"
-    r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))",
+    r"(?![ \t]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))"
+    r"|^\s*(?:\u8bf7[ \t]*)?\u7ed9\u6211[ \t]*(?:\u4e00)?(?:\u4e2a|\u4efd|\u5957)?"
+    r"[ \t]*pptx?[ \t]*\u683c\u5f0f\u7684"
+    r"(?![^\r\n]*(?:\u4ee3\u7801|\u811a\u672c|\u751f\u6210\u5668|\u89e3\u6790\u5668|\u6d4b\u8bd5))",
     re.IGNORECASE,
 )
 
@@ -269,6 +277,7 @@ async def prepare_turn(
 
 async def build_request(
     sessions, turn: Turn, body: ChatBody, storage: StorageBackend, settings: Settings | None = None,
+    *, sources_out: list[dict] | None = None,
 ) -> ChatRequest:
     sources = ""
     async with sessions() as session:
@@ -452,8 +461,16 @@ async def build_request(
             logger.warning("Web image storage unavailable: %s.", type(error).__name__)
             return None
 
+    link_options = RetrievalOptions(
+        max_bytes=settings.link_max_response_bytes,
+        max_chars=settings.link_max_text_chars,
+        max_redirects=settings.link_max_redirects,
+        timeout=settings.link_timeout_seconds,
+        browser_enabled=settings.link_browser_enabled,
+    ) if settings else None
     link_instructions, web_sources = await link_context(
-        user_text, settings.link_fetch_limit if settings else 3, save_web_image,
+        user_text, settings.link_fetch_limit if settings else 3, save_web_image, options=link_options,
+        sources_out=sources_out,
     )
     if link_instructions:
         system_prompt += f"\n\n{link_instructions}"
@@ -575,7 +592,30 @@ async def stream_turn(
     artifact_calls: list[tuple[str, str]] = []
     previous_usage = None
     try:
-        request = await build_request(sessions, turn, body, storage, settings)
+        web_sources: list[dict] = []
+        request = await build_request(sessions, turn, body, storage, settings, sources_out=web_sources)
+        notified_urls: set[str] = set()
+        for source in web_sources:
+            try:
+                if not source_retrieval_failed(source):
+                    continue
+                url = source.get("original_url") or source.get("url")
+                if not url or url in notified_urls:
+                    continue
+                status = source.get("status_code", source.get("http_status"))
+                fallback = classify_retrieval_error(status)
+                payload = {
+                    "type": "web_fetch_failed",
+                    "url": url,
+                    "status_code": status,
+                    **{key: source.get(key) or value for key, value in fallback.items()},
+                }
+                notice = frame("web_fetch_failed", json.dumps(payload))
+            except Exception as error:  # noqa: BLE001 -- Notice construction is best effort.
+                logger.warning("Could not construct web retrieval notice (%s).", type(error).__name__)
+                continue
+            notified_urls.add(url)
+            yield notice
         requires_pptx = request.required_tool == DOCUMENT_TOOL.name
         offered_tools = {tool.name for tool in request.tools or ()}
         resolver = EnvCredentialResolver()
