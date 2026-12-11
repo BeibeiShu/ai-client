@@ -750,6 +750,7 @@ def render_office(source, target, index):
             [converter, f"-env:UserInstallation={(work / 'profile').as_uri()}", "--headless", "--norestore",
              "--convert-to", "pdf", "--outdir", directory, str(source)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=True,
+            env={**os.environ, "MAX_CONCURRENCY": "2"},
         )
         render_pdf(work / source.with_suffix(".pdf").name, target, index)
 
