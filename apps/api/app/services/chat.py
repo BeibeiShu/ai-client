@@ -792,6 +792,7 @@ async def stream_turn(
                         seen.add(citation["url"])
             if isinstance(event, MessageEnd):
                 jobs = []
+                invalid_artifact = False
                 if settings is not None and event.finish_reason == FinishReason.TOOL_CALLS:
                     artifact_calls.extend(completed_calls.values())
                 if settings is not None:
@@ -817,7 +818,7 @@ async def stream_turn(
                                 part_type = "image"
                                 metadata = options.metadata()
                         except ValidationError:
-                            turn.text.append("The file or image request was invalid. Please try again.")
+                            invalid_artifact = True
                             continue
                         part = MessagePart(
                             id=uuid7(), message_id=turn.assistant_message_id, type=part_type,
@@ -829,7 +830,9 @@ async def stream_turn(
                 has_document = any(isinstance(options, DocumentRequest) for _, options in jobs)
                 if document_format == "html":
                     html_summary = html_summary or HTML_CHAT_SOURCE.sub("", "".join(html_text)).strip()
-                if document_format == "html" and not has_document and not retried_document:
+                if document_format and not has_document and not retried_document and (
+                    document_format == "html" or invalid_artifact or request.web_search
+                ):
                     retried_document = True
                     close = getattr(upstream, "aclose", None)
                     if close is not None:
@@ -852,6 +855,8 @@ async def stream_turn(
                     upstream = aiter(adapter.stream_chat(retry_request))
                     deadline = monotonic() + PING_INTERVAL
                     continue
+                if invalid_artifact and not has_document:
+                    turn.text.append("The file or image request was invalid. Please try again.")
                 if document_format and not has_document:
                     raise ProviderError(ProviderErrorCode.INVALID_REQUEST, "A valid file tool call is required.")
                 if html_summary:

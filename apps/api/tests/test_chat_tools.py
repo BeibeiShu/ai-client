@@ -92,16 +92,17 @@ def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expe
         chat.link_context.assert_awaited_once()
 
 
-def test_html_stream_retries_without_displaying_source_when_tool_call_is_missing(monkeypatch):
+@pytest.mark.parametrize("document_format", ["html", "pptx"])
+def test_document_stream_retries_after_search(monkeypatch, document_format):
     turn = chat.Turn(
         conversation_id=uuid4(), user_id=uuid4(), user_message_id=uuid4(),
         assistant_message_id=uuid4(), model_id=uuid4(), model_name="Example",
         deployment="gpt-6.2-sol", system_prompt=None, project_id=None,
         provider=SimpleNamespace(credential_ref=None), broadcaster=None,
-        requested_document_format="html",
+        requested_document_format=document_format,
     )
     settings = SimpleNamespace()
-    request = chat.ChatRequest(model=turn.deployment, messages=[], tools=[chat.NON_PRESENTATION_DOCUMENT_TOOL],
+    request = chat.ChatRequest(model=turn.deployment, messages=[], tools=[chat.DOCUMENT_TOOL],
                                web_search=True)
     monkeypatch.setattr(chat, "build_request", AsyncMock(return_value=request))
     finish_turn = AsyncMock()
@@ -114,12 +115,19 @@ def test_html_stream_retries_without_displaying_source_when_tool_call_is_missing
         requests.append(request)
         if len(requests) == 1:
             yield chat.TextDelta(delta="MQTT summary.\n\n```html\n<h1>Draft</h1>\n```")
-            yield chat.MessageEnd(finish_reason=chat.FinishReason.STOP)
+            if document_format == "pptx":
+                yield chat.ToolCallStart(call_id="invalid", name="document_file")
+                yield chat.ToolCallArgumentsDelta(call_id="invalid", delta='{"filename":"deck.pptx"}')
+                yield chat.ToolCallEnd(call_id="invalid")
+                yield chat.MessageEnd(finish_reason=chat.FinishReason.TOOL_CALLS)
+            else:
+                yield chat.MessageEnd(finish_reason=chat.FinishReason.STOP)
             return
         yield chat.TextDelta(delta="```html\n<h1>Draft</h1>\n```")
         yield chat.ToolCallStart(call_id="html", name="document_file")
         yield chat.ToolCallArgumentsDelta(
-            call_id="html", delta='{"operation":"create","filename":"page.html","text":"<h1>Draft</h1>"}',
+            call_id="html", delta='{"operation":"create","filename":"page.html","text":"<h1>Draft</h1>"}'
+            if document_format == "html" else '{"operation":"create","filename":"page.pptx"}',
         )
         yield chat.ToolCallEnd(call_id="html")
         yield chat.MessageEnd(finish_reason=chat.FinishReason.TOOL_CALLS)
@@ -134,9 +142,11 @@ def test_html_stream_retries_without_displaying_source_when_tool_call_is_missing
     assert len(requests) == 2
     assert requests[0].web_search is True and requests[0].required_tool is None
     assert requests[1].web_search is False and requests[1].required_tool == "document_file"
-    assert all("<h1>Draft</h1>" not in frame for frame in frames)
-    assert turn.text == ["MQTT summary."]
+    if document_format == "html":
+        assert all("<h1>Draft</h1>" not in frame for frame in frames)
+        assert turn.text == ["MQTT summary."]
+    assert all("was invalid" not in text for text in turn.text)
     part, = finish_turn.await_args.kwargs["artifact_parts"]
-    assert part.data["filename"] == "page.html"
+    assert part.data["filename"] == f"page.{document_format}"
     assert frames[-1].startswith("event: done")
     create_document.assert_awaited_once()
