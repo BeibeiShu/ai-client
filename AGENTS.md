@@ -12,10 +12,10 @@
 
 ## Orchestration & Low-TPM Policy
 - `sol` is the sole user-facing orchestrator and handles overall coordination, planning, core code edits, complex multi-file logic, and verification directly.
-- `sol` may delegate related lightweight read-only lookups or targeted verification to `luna` (`~/.codex/luna.config.toml`, `gpt-6-luna`) in one combined task via `codex -p luna --config 'approval_policy="never"' exec --sandbox read-only -C /home/beibei/ai-client "<English prompt>"`. `luna` must return conclusions only, in English, in at most five lines, with no code or long logs. `sol` must not reread files that luna has already checked and must retain responsibility for overall verification.
+- `sol` proactively delegates read-only code investigation, log summaries, test log filtering, and staged file safety checks to `luna` (`~/.codex/luna.config.toml`, `gpt-6-luna`) in parallel with independent work or in a separate phase via `codex -p luna --config 'approval_policy="never"' exec --sandbox read-only -C /home/beibei/ai-client "<English prompt>"`. `luna` must return conclusions only, in English, in at most five lines, with no code or long logs. `sol` must not reread files that luna has already checked and must retain responsibility for overall verification.
 - Before multi-turn work, `sol` reminds the user to start a fresh session to manage context size.
 - Keep `ds-pro` (`~/.codex/ds-pro.config.toml`) and `ds-flash` (`~/.codex/ds-flash.config.toml`) as future backups; do not delegate to them by default unless explicitly requested.
-- Keep `sol` token usage lean: read only targeted line ranges (`sed -n`), never dump full files or verbose logs, and redirect test/build output to `/tmp/*.log` (e.g., `pytest -q | tail -n 5`, `npm run build >/tmp/build.log 2>&1 && echo OK || tail -n 12 /tmp/build.log`).
+- Default to the `sol` workflow and strictly limit reads and output on every turn to avoid TPM rate limits. Prefer `rg` and read only targeted line ranges (`sed -n`), never dump full files or verbose logs, and redirect test/build output to `/tmp/*.log` (e.g., `pytest -q | tail -n 5`, `npm run build >/tmp/build.log 2>&1 && echo OK || tail -n 12 /tmp/build.log`).
 
 ## How to work
 - Present a concise plan before new features or edits and wait for confirmation unless the user has already authorized the edits; never output long application source blocks in chat.
@@ -25,7 +25,8 @@
 
 ## Safety and environment
 - Never read or print `apps/api/.env` or any secret. API keys must never appear in logs, errors, or test output.
-- Tests must run against `TEST_DATABASE_URL` (`aiclient_test`), never the dev database.
+- Never bypass anti-bot controls. Keep comments in English and avoid unrelated refactors.
+- Database tests must use an isolated, initially empty `aiclient_test` database via `TEST_DATABASE_URL`, never development data.
 - No network access is assumed. If a package is missing, stop and tell me the exact package name instead of working around it.
 - Use the virtual environment at `apps/api/.venv`.
 
