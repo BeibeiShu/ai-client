@@ -61,7 +61,7 @@ export function StreamingTurn({ content, files, options, response, stopping, onU
       <article className="min-w-0 max-w-full space-y-2">
         <AssistantModelBadge name={snapshot.model_name} effort={snapshot.reasoning_effort} />
         {snapshot.reasoning && <ThoughtProcess text={snapshot.reasoning} streaming={!stopping} />}
-        {snapshot.text ? <RichText text={snapshot.text} streaming />
+        {snapshot.text ? <RichText text={snapshot.text} streaming cleanCitations />
           : <p role="status" className="text-sm text-muted-foreground">{stopping ? "Stopping…" : "Responding…"}</p>}
         <Sources citations={snapshot.citations} />
         {snapshot.total_tokens !== null && <MessageUsage tokens={snapshot.total_tokens} />}

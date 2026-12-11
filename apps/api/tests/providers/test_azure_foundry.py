@@ -170,6 +170,9 @@ def test_sse_url_citation_extraction_and_deduplication(build_adapter):
 
     def handler(request):
         events = [
+            ("response.output_text.annotation.added", {
+                "annotation": {"type": "url_citation", "url": "https://example.net/no-title"},
+            }),
             ("response.completed", {"response": result}),
         ]
         return httpx.Response(
@@ -185,10 +188,45 @@ def test_sse_url_citation_extraction_and_deduplication(build_adapter):
     assert [event for event in events if isinstance(event, CitationsEvent)] == [
         CitationsEvent(
             citations=[
-                {"title": "Article", "url": "https://example.org/article"}
+                {"title": "Article", "url": "https://example.org/article"},
+                {"title": "example.net", "url": "https://example.net/no-title"},
             ]
         )
     ]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_search_context_retries_once_without_unsupported_parameter(build_adapter, stream):
+    requests = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body["tools"])
+        if len(requests) == 1:
+            return httpx.Response(400, json={"error": {
+                "code": "unsupported_parameter", "param": "tools[0].search_context_size",
+            }})
+        result = {"status": "completed", "output": [{"type": "web_search_call", "action": {
+            "query": "Ada Example university publications",
+        }}, {"type": "web_search_call", "action": {"query": "Bearer " + _KEY}}]}
+        if stream:
+            return httpx.Response(
+                200, text=f"event: response.completed\ndata: {json.dumps({'response': result})}\n\n",
+            )
+        return httpx.Response(200, json=result)
+
+    adapter = build_adapter(search_context_size="medium", debug_search_queries=True, handler=handler)
+    adapter.config.base_url = "HTTPS://UIT-OPENAI.services.ai.azure.com/OpenAI/V1///"
+    request = _request(model="gpt-6.2-astra", web_search=True)
+    if stream:
+        assert any(isinstance(event, MessageEnd) for event in _stream(adapter, request))
+    else:
+        asyncio.run(adapter.chat(request))
+    assert requests == [
+        [{"type": "web_search_preview", "search_context_size": "medium"}],
+        [{"type": "web_search_preview"}],
+    ]
+    assert adapter.search_queries == ["Ada Example university publications"]
 
 
 @pytest.mark.parametrize(
@@ -217,6 +255,7 @@ def test_non_streaming_request_and_tool_round_trip(build_adapter):
         top_p=0.9,
         max_output_tokens=200,
         reasoning_effort="medium",
+        required_tool="lookup",
         tools=[
             ToolDefinition(
                 name="lookup",

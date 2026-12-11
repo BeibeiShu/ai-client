@@ -608,7 +608,10 @@ def test_blocked_author_source_separates_unconfirmed_public_record(mock_fetch, m
     assert supplement_result["identity_confirmed"] is False
     assert supplement_result["text"] == "Third-party work title"
     assert "content could not be retrieved" in instructions
-    assert "do not infer or invent its contents" in instructions
+    assert "do not infer or invent its contents or claim to have read that original URL" in instructions
+    assert "If web search is available, use it" in instructions
+    assert "Search those keywords for independent public sources" in instructions
+    assert "from the original URL, which was not read directly" in instructions
     assert "identity link comes from public records and has not been confirmed by the user" in instructions
 
 

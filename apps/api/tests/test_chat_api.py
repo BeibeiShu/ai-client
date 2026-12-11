@@ -113,7 +113,10 @@ def test_azure_native_web_search(
             (123, "Invalid URL field"),
         ]
     ]
-    citations = [{"title": "Actual title", "url": "https://example.org/a"}]
+    citations = [
+        {"title": "Actual title", "url": "https://example.org/a"},
+        {"title": "example.org", "url": "https://example.org/empty"},
+    ]
     result = {"status": "completed", "output": [
         {"type": "web_search_call", "status": "completed"},
         {"type": "message", "content": [
@@ -128,7 +131,7 @@ def test_azure_native_web_search(
         body = json.loads(request.content)
         requests.append(body)
         tools = [tool for tool in body.get("tools", []) if tool["type"] != "function"]
-        assert tools == ([{"type": "web_search_preview"}] if search_enabled else [])
+        assert tools == ([{"type": "web_search_preview", "search_context_size": "high"}] if search_enabled else [])
         if not body["stream"]:
             return httpx.Response(200, json=result)
         events = [
@@ -891,7 +894,7 @@ def test_chat_limits_web_citations_to_fetched_sources(chat_setup, monkeypatch):
     assert sorted(fetched) == ["failure.test", "success.test"]
     system, user = requests[-1].messages
     assert "exact final URL" in system.content[0].text
-    assert "never claim to have read the page" in system.content[0].text
+    assert "never claim to have read more of that page" in system.content[0].text
     assert user.content[0].text == content
     sources = json.loads(user.content[1].text.split("\n", 1)[1])
     assert [(source["outcome"], source["text"]) for source in sources] == [

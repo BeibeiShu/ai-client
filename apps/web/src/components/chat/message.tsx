@@ -9,6 +9,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import type { ElementContent } from "hast";
 
+import { remarkCleanEmptyCitations } from "@/components/chat/markdown-citations";
 import { prepareMath, remarkLatexDelimiters } from "@/components/chat/markdown-math";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -137,7 +138,9 @@ function containsImage(node: ElementContent): boolean {
   return node.type === "element" && (node.tagName === "img" || node.children.some(containsImage));
 }
 
-export function RichText({ text, streaming = false }: { text: string; streaming?: boolean }) {
+export function RichText({ text, streaming = false, cleanCitations = false }: {
+  text: string; streaming?: boolean; cleanCitations?: boolean;
+}) {
   const preview = useRef<HTMLDialogElement>(null);
   const [previewImage, setPreviewImage] = useState<PreviewImage | null>(null);
   useEffect(() => {
@@ -169,7 +172,9 @@ export function RichText({ text, streaming = false }: { text: string; streaming?
 
   return (
     <div className="chat-markdown min-w-0 max-w-full space-y-3 [overflow-wrap:anywhere]">
-      <Markdown remarkPlugins={[remarkGfm, remarkMath, remarkLatexDelimiters]}
+      <Markdown remarkPlugins={[
+        remarkGfm, remarkMath, remarkLatexDelimiters, ...(cleanCitations ? [remarkCleanEmptyCitations] : []),
+      ]}
         rehypePlugins={[[prepareMath, { streaming }], rehypeKatex, rehypeHighlight]}
         components={components}>{text}</Markdown>
       {previewImage && (

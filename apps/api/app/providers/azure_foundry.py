@@ -1,6 +1,8 @@
 import json
 import math
+import re
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -38,7 +40,7 @@ from .types import (
     UsageEvent,
 )
 
-_WEB_SEARCH_ENDPOINT = "https://uit-openai.services.ai.azure.com/openai/v1"
+_WEB_SEARCH_HOST = "uit-openai.services.ai.azure.com"
 
 _PAYLOAD_ERRORS = {
     ProviderErrorCode.CONTEXT_LENGTH: "The deployment context limit was exceeded",
@@ -149,8 +151,6 @@ def _url_citations(response: dict[str, Any]) -> list[dict[str, str]]:
                     not isinstance(url, str)
                     or url in seen
                     or any(char.isspace() or ord(char) < 32 for char in url)
-                    or not isinstance(title, str)
-                    or not title.strip()
                 ):
                     continue
                 try:
@@ -160,7 +160,8 @@ def _url_citations(response: dict[str, Any]) -> list[dict[str, str]]:
                 except ValueError:
                     continue
                 seen.add(url)
-                citations.append({"title": title, "url": url})
+                display_title = title.strip() if isinstance(title, str) and title.strip() else parsed.hostname
+                citations.append({"title": display_title, "url": url})
     return citations
 
 
@@ -228,6 +229,7 @@ class AzureFoundryAdapter(ProviderAdapter):
     ):
         super().__init__(config, credential_resolver)
         self._transport = transport
+        self.search_queries: list[str] = []
 
     def get_capabilities(self, model_id: str) -> ModelCapabilities:
         return get_builtin_capabilities(model_id)
@@ -351,13 +353,66 @@ class AzureFoundryAdapter(ProviderAdapter):
             ]
             if request.required_tool is not None:
                 body["tool_choice"] = {"type": "function", "name": request.required_tool}
+        endpoint = urlsplit(self.config.base_url or "")
         if (
-            capabilities.tools
-            and request.web_search
-            and (self.config.base_url or "").rstrip("/") == _WEB_SEARCH_ENDPOINT
+            capabilities.tools and request.web_search and endpoint.scheme == "https"
+            and endpoint.hostname == _WEB_SEARCH_HOST
+            and "/".join(filter(None, endpoint.path.lower().split("/"))) == "openai/v1"
         ):
-            body.setdefault("tools", []).append({"type": "web_search_preview"})
+            tool = {"type": "web_search_preview"}
+            size = self.config.extra_config.get("search_context_size", "high")
+            if size in ("low", "medium", "high"):
+                tool["search_context_size"] = size
+            body.setdefault("tools", []).append(tool)
         return body
+
+    def _capture_search_query(self, item: dict[str, Any], credential: str) -> None:
+        # Opt-in diagnostics held in memory. Queries are never logged or persisted.
+        if self.config.extra_config.get("debug_search_queries") is not True or item.get("type") != "web_search_call":
+            return
+        action = item.get("action")
+        if not isinstance(action, dict):
+            return
+        queries = action.get("queries")
+        if not isinstance(queries, list):
+            queries = [action.get("query")]
+        for query in queries:
+            if not isinstance(query, str) or not query.strip() or (credential and credential in query):
+                continue
+            if re.search(r"://|[?=&@]|\b(?:bearer|password|api[ _-]?key|token)\b|[\w-]{24,}", query, re.IGNORECASE):
+                continue
+            if len(query) <= 256 and query not in self.search_queries and len(self.search_queries) < 20:
+                self.search_queries.append(query)
+
+    @asynccontextmanager
+    async def _responses(
+        self, client: httpx.AsyncClient, request: ChatRequest, *, stream: bool,
+    ) -> AsyncIterator[httpx.Response]:
+        body = self._request_body(request, stream=stream)
+        search = next((tool for tool in body.get("tools", ()) if "search_context_size" in tool), None)
+        async with client.stream("POST", "responses", json=body) as response:
+            if response.status_code != 400 or search is None:
+                yield response
+                return
+            await response.aread()
+            try:
+                details = response.json().get("error", {})
+            except (ValueError, AttributeError):
+                details = {}
+            if not isinstance(details, dict):
+                details = {}
+            message = str(details.get("message", "")).lower()
+            parameter = str(details.get("param", ""))
+            names_size = parameter.endswith("search_context_size") or "search_context_size" in message
+            unsupported = details.get("code") in ("unsupported_parameter", "unknown_parameter") or any(
+                phrase in message for phrase in ("not supported", "unsupported", "unknown parameter", "unknown field", "unrecognized")
+            )
+            if not (names_size and unsupported):
+                yield response
+                return
+        del search["search_context_size"]
+        async with client.stream("POST", "responses", json=body) as response:
+            yield response
 
     def _client(self) -> httpx.AsyncClient:
         if not self.config.base_url:
@@ -415,14 +470,13 @@ class AzureFoundryAdapter(ProviderAdapter):
 
     async def chat(self, request: ChatRequest) -> ChatResponse:
         try:
-            async with self._client() as client:
-                response = await client.post(
-                    "responses", json=self._request_body(request, stream=False)
-                )
+            self.search_queries.clear()
+            async with self._client() as client, self._responses(client, request, stream=False) as response:
+                await response.aread()
                 error = await self._http_error(response)
-                if error is not None:
-                    raise error
-                result = response.json()
+                result = response.json() if error is None else {}
+            if error is not None:
+                raise error
             if result.get("status") == "failed":
                 raise _response_error(result.get("error") or {})
             finish_reason = _finish_reason(result)
@@ -434,6 +488,7 @@ class AzureFoundryAdapter(ProviderAdapter):
             content: list[ContentPart] = []
             citations = _url_citations(result)
             for item in result.get("output", []):
+                self._capture_search_query(item, client.headers["api-key"])
                 if item["type"] == "message":
                     content.extend(
                         TextPart(text=part["text"])
@@ -476,6 +531,8 @@ class AzureFoundryAdapter(ProviderAdapter):
     async def stream_chat(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         calls: dict[str, str] = {}
         tool_called = False
+        annotations: list[dict[str, Any]] = []
+        self.search_queries.clear()
         try:
             if not self.get_capabilities(request.model).streaming:
                 raise ProviderError(
@@ -483,9 +540,7 @@ class AzureFoundryAdapter(ProviderAdapter):
                 )
             async with (
                 self._client() as client,
-                client.stream(
-                    "POST", "responses", json=self._request_body(request, stream=True)
-                ) as response,
+                self._responses(client, request, stream=True) as response,
             ):
                 error = await self._http_error(response)
                 if error is not None:
@@ -498,11 +553,19 @@ class AzureFoundryAdapter(ProviderAdapter):
                         yield TextDelta(delta=payload["delta"])
                     elif event == "response.reasoning_summary_text.delta":
                         yield ReasoningSummaryDelta(delta=payload["delta"])
+                    elif event == "response.output_text.annotation.added":
+                        annotations.append(payload["annotation"])
                     elif event in (
                         "response.output_item.added",
                         "response.output_item.done",
                     ):
                         item = payload["item"]
+                        if event.endswith(".done"):
+                            self._capture_search_query(item, client.headers["api-key"])
+                            if item["type"] == "message":
+                                for part in item.get("content", []):
+                                    if part.get("type") == "output_text":
+                                        annotations.extend(part.get("annotations") or ())
                         if item["type"] != "function_call":
                             continue
                         call_id = item["call_id"]
@@ -519,7 +582,12 @@ class AzureFoundryAdapter(ProviderAdapter):
                     elif event == "response.completed":
                         result = payload["response"]
                         yield UsageEvent(usage=_usage(result))
-                        citations = _url_citations(result)
+                        for item in result.get("output", []):
+                            self._capture_search_query(item, client.headers["api-key"])
+                        citation_output = [*result.get("output", []), {
+                            "type": "message", "content": [{"type": "output_text", "annotations": annotations}],
+                        }]
+                        citations = _url_citations({"output": citation_output})
                         if citations:
                             yield CitationsEvent(citations=citations)
                         yield MessageEnd(

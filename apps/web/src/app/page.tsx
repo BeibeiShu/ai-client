@@ -901,11 +901,13 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                       {message.status === "stopped" && <p className="mb-2 text-xs text-muted-foreground">Response stopped</p>}
                       <div className="min-w-0 max-w-full space-y-2">
                         {message.parts.filter((part) => part.type === "reasoning_summary").map((part) => (
-                          <ThoughtProcess key={part.id} text={part.text_content ?? ""} streaming={message.status === "streaming"} />
+                          <ThoughtProcess key={part.id} text={part.text_content ?? ""}
+                                streaming={message.status === "streaming"} />
                         ))}
                         {message.parts.map((part) => part.type === "text" ? (
                           message.role === "assistant"
-                            ? <RichText key={part.id} text={part.text_content ?? ""} streaming={message.status === "streaming"} />
+                            ? <RichText key={part.id} text={part.text_content ?? ""}
+                                streaming={message.status === "streaming"} cleanCitations />
                             : part.text_content?.trim() && <p key={part.id} className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${draft === undefined ? "" : "hidden print:block"}`}>{part.text_content}</p>
                         ) : part.file_id ? (
                           <Attachment key={part.id} id={part.file_id} image={part.type === "image"}

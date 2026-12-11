@@ -3,6 +3,7 @@ from dataclasses import FrozenInstanceError
 from time import perf_counter
 
 import pytest
+
 from app.services.scholar_intent import detect_scholar_intent
 
 
