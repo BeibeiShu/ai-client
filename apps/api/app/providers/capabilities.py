@@ -28,6 +28,16 @@ _BUILTIN_CAPABILITIES = {
         context_window=1050000,
         max_output_tokens=128000,
     ),
+    "gpt-6.2-luna": ModelCapabilities(
+        vision=True,
+        tools=True,
+        reasoning=True,
+        reasoning_efforts=["low", "medium", "high"],
+        streaming=True,
+        structured_output=True,
+        context_window=1050000,
+        max_output_tokens=128000,
+    ),
 }
 
 

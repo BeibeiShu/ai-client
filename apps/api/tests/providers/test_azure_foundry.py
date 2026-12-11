@@ -470,19 +470,20 @@ def test_transport_errors_hide_credentials(build_adapter, exception_type, code):
     assert _KEY not in repr(adapter)
 
 
-def test_list_models_is_offline(build_adapter):
+@pytest.mark.parametrize("family", ["astra", "sol", "luna"])
+def test_list_models_is_offline(build_adapter, family):
     def forbid_request(request):
         pytest.fail("Listing deployments must not make a request")
 
     adapter = build_adapter(
         forbid_request,
         deployments=[
-            "gpt-6.2-astra-main",
+            f"gpt-6.2-{family}-main",
             {"name": "another-deployment", "display_name": "Another"},
         ],
     )
     first, second = asyncio.run(adapter.list_models())
-    assert first.id == first.display_name == "gpt-6.2-astra-main"
+    assert first.id == first.display_name == f"gpt-6.2-{family}-main"
     assert first.capabilities.model_dump() == {
         "vision": True,
         "tools": True,

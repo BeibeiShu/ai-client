@@ -41,6 +41,7 @@ async def seed(session: AsyncSession, *, email: str, base_url: str) -> None:
         for deployment_name, display_name in (
             ("gpt-6.2-astra", "GPT-6.2 Astra"),
             ("gpt-6.2-sol", "GPT-6.2 Sol"),
+            ("gpt-6.2-luna", "GPT-6.2 Luna"),
         ):
             if deployment_name not in deployment_names:
                 deployments.append(deployment_name)

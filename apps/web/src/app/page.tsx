@@ -17,6 +17,7 @@ import { ProjectWorkspace } from "@/components/project-workspace";
 import { ImageCancelled, ImageProgress } from "@/components/chat/image-progress";
 import { createStreamingResponse, StreamingTurn, type TurnAttachment, type TurnOptions } from "@/components/chat/streaming-turn";
 import { Composer } from "@/components/chat/composer";
+import { readModelChoice, resolveModel, saveModelChoice } from "@/lib/chat-model-choice";
 import { WebFetchNoticeList, type WebFetchFailure } from "@/components/chat/web-fetch-notice";
 import { AssistantModelBadge, Attachment, FileAttachment, MessageUsage, RichText, Sources, ThoughtProcess } from "@/components/chat/message";
 import { AccountDialog, UserManagementDialog } from "@/components/account-dialog";
@@ -148,7 +149,10 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const [modelError, setModelError] = useState("");
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsAttempt, setModelsAttempt] = useState(0);
-  const [modelChoice, setModelChoice] = useState<{ conversationId: string | null; modelId: string }>();
+  const [modelChoice, setModelChoice] = useState(() => ({
+    conversationId: null as string | null,
+    modelId: readModelChoice(null),
+  }));
   const [composerVersion, setComposerVersion] = useState(0);
   const chatDropTarget = useRef<HTMLElement>(null);
   const [sidebarVersion, setSidebarVersion] = useState(0);
@@ -184,10 +188,11 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const conversation = current?.conversation;
   const conversationProject = projects.find(({ id }) => id === conversation?.project_id);
   const customPrompt = Boolean(conversation?.system_prompt?.trim());
-  const model = models.find(({ id }) => modelChoice?.conversationId === selection.id && id === modelChoice.modelId)
-    ?? models.find(({ id }) => id === current?.conversation?.default_model_id)
-    ?? models.find(({ deployment_name }) => deployment_name === "gpt-6.2-sol")
-    ?? models[0];
+  const model = resolveModel(
+    models,
+    modelChoice.conversationId === selection.id ? modelChoice.modelId : null,
+    conversation?.default_model_id,
+  );
 
   const supportsReasoning = model?.capabilities.reasoning === true;
   const availableEfforts = effortOptions.filter(({ value }) =>
@@ -228,7 +233,8 @@ function ChatShell({ user, onUserChange, onSignOut }: {
     setEditing(undefined);
     if (id !== selection.id || id === null) {
       setComposerVersion((value) => value + 1);
-      setModelChoice(undefined);
+      if (id === null) saveModelChoice(null, null);
+      setModelChoice({ conversationId: id, modelId: readModelChoice(id) });
     }
     followMessages.current = true;
     const target = { id };
@@ -546,7 +552,8 @@ function ChatShell({ user, onUserChange, onSignOut }: {
           selected.current = target;
           setSelection(target);
           setEffortChoice({ selection: target, value: body.reasoning_effort ?? null });
-          if (body.model_id) setModelChoice({ conversationId: id, modelId: body.model_id });
+          saveModelChoice(null, null);
+          setModelChoice({ conversationId: id, modelId: body.model_id ?? null });
         }
       }
       request.signal.throwIfAborted();
@@ -986,7 +993,10 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>AI model</DropdownMenuLabel>
                     {models.length ? (
-                      <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(modelId) => setModelChoice({ conversationId: selection.id, modelId })}>
+                      <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(modelId) => {
+                        saveModelChoice(selection.id, modelId);
+                        setModelChoice({ conversationId: selection.id, modelId });
+                      }}>
                         {models.map((item) => (
                           <DropdownMenuRadioItem key={item.id} value={item.id} closeOnClick disabled={!!turn} className="flex items-center justify-between">
                             <span className="min-w-0 truncate" title={item.display_name}>{item.display_name}</span>

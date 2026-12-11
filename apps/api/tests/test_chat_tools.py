@@ -19,7 +19,8 @@ from app.services import chat
     ("Generate an image", {"generate_image"}),
     ("Create a PPTX from these notes", {"document_file"}),
 ])
-def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expected):
+@pytest.mark.parametrize("deployment", ["gpt-6.2-sol", "gpt-6.2-luna"])
+def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expected, deployment):
     message_id = uuid4()
     part = SimpleNamespace(message_id=message_id, type="text", text_content=prompt, data={})
     branch = [SimpleNamespace(id=message_id, status="complete", role="user")]
@@ -31,7 +32,7 @@ def test_chat_request_offers_tools_for_artifact_intent(monkeypatch, prompt, expe
     turn = chat.Turn(
         conversation_id=uuid4(), user_id=uuid4(), user_message_id=message_id,
         assistant_message_id=uuid4(), model_id=uuid4(), model_name="Example",
-        deployment="gpt-6.2-sol", system_prompt=None, project_id=None, provider=None,
+        deployment=deployment, system_prompt=None, project_id=None, provider=None,
         broadcaster=None, supports_tools=True, reasoning_effort="low",
     )
     settings = SimpleNamespace(

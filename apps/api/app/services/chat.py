@@ -558,7 +558,7 @@ async def build_request(
         not presentation_request
         and IMAGE_REQUEST.match(user_text)
         and settings is not None and image_configured(settings)
-        and turn.deployment.startswith(("gpt-6.2-astra", "gpt-6.2-sol"))
+        and turn.deployment.startswith(("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-luna"))
     ):
         tools.append(IMAGE_TOOL)
     return ChatRequest(
