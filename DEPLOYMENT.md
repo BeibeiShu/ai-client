@@ -91,3 +91,29 @@ curl --fail https://<public-host>/api/v1/health
 ```
 
 The API exposes the health route at `/health` and `/api/v1/health`. A successful HTTP response confirms the process is serving; also check service logs and a database-backed application action to confirm database connectivity.
+
+## Web retrieval
+
+HTTPX reads public HTTP and HTTPS URLs by default. Backend settings can lower the
+per-message URL limit (`LINK_FETCH_LIMIT=3`), per-page byte limit
+(`LINK_MAX_RESPONSE_BYTES=524288`), extracted character limit
+(`LINK_MAX_TEXT_CHARS=6000`), and redirect limit (`LINK_MAX_REDIRECTS=3`).
+`LINK_TIMEOUT_SECONDS=6` controls the request deadline and the additional browser
+fallback deadline. The image extractor retains its own limits.
+
+To enable optional JavaScript rendering on Linux, install the extra and Chromium
+from the API directory using its virtual environment:
+
+```sh
+.venv/bin/pip install '.[browser]'
+.venv/bin/python -m playwright install chromium
+```
+
+The service user must have access to the installed Chromium and its OS libraries.
+The host must allow bubblewrap network namespaces and Chromium sandboxing.
+Set `LINK_BROWSER_ENABLED=true` and restart the API. Set it to `false` to disable
+the fallback. The renderer runs with an isolated network namespace. Only bounded
+same-origin script and data GET requests can reach the network through the
+validated HTTPX fetcher. Access-denied, login and challenge responses are reported
+without trying to bypass them. Sites that need cross-origin resources or browser
+navigation may remain unreadable.

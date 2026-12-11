@@ -41,7 +41,12 @@ class Settings(BaseSettings):
     azure_image_api_key: str | None = Field(default=None, repr=False)
     azure_image_deployment: str | None = None
     rag_chunk_threshold_chars: int = 10000
-    link_fetch_limit: int = Field(default=3, ge=1, le=10)
+    link_fetch_limit: int = Field(default=3, ge=1, le=3)
+    link_max_response_bytes: int = Field(default=512 * 1024, gt=0, le=512 * 1024)
+    link_max_text_chars: int = Field(default=6000, gt=0, le=6000)
+    link_max_redirects: int = Field(default=3, ge=0, le=3)
+    link_timeout_seconds: float = Field(default=6, gt=0, le=20)
+    link_browser_enabled: bool = False
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
