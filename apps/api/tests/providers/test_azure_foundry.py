@@ -470,6 +470,22 @@ def test_transport_errors_hide_credentials(build_adapter, exception_type, code):
     assert _KEY not in repr(adapter)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("model", "deployment"), [
+    ("gpt-6.2-luna", "gpt-6-luna"),
+    ("gpt-6.2-sol", "gpt-6.2-sol"),
+    ("gpt-6.2-astra", "gpt-6.2-astra"),
+])
+def test_responses_deployment_mapping_preserves_reasoning_and_search(build_adapter, stream, model, deployment):
+    adapter = build_adapter(lambda _: pytest.fail("Building a request must remain offline"))
+    adapter.config.base_url = "https://uit-openai.services.ai.azure.com/openai/v1"
+    body = adapter._request_body(_request(model=model, reasoning_effort="high", web_search=True), stream=stream)
+
+    assert body["model"] == deployment
+    assert body["reasoning"] == {"summary": "auto", "effort": "high"}
+    assert body["tools"] == [{"type": "web_search_preview", "search_context_size": "medium"}]
+
+
 @pytest.mark.parametrize("family", ["astra", "sol", "luna"])
 def test_list_models_is_offline(build_adapter, family):
     def forbid_request(request):
