@@ -528,7 +528,10 @@ def test_classify_retrieval_error_without_network(status, cause, kind):
     if cause == "dns":
         assert "domain could not be resolved" in failure["reason"]
     advice = failure["suggested_next_step"]
-    assert "paste" in advice and ("screenshot" in advice or "PDF" in advice)
+    assert "paste" in advice.lower() and ("screenshot" in advice or "PDF" in advice)
+    if status == 403:
+        assert failure["reason"] == "The site restricts automated access."
+        assert advice == "Paste the page text or upload a PDF or screenshot."
 
 
 @pytest.mark.parametrize(("status", "headers", "title", "enabled", "kind"), [
@@ -564,8 +567,8 @@ def test_browser_rendering_respects_access_denials_and_opt_in(
         assert result["error_type"] == kind
         assert result["outcome"] == "failed"
         assert result["warnings"]
-        assert "paste" in result["suggested_next_step"]
-        assert "screenshot or PDF" in result["suggested_next_step"]
+        assert "paste" in result["suggested_next_step"].lower()
+        assert all(item in result["suggested_next_step"] for item in ("screenshot", "PDF"))
 
 
 def test_successful_page_source_has_body_and_no_failure_instruction(mock_fetch):
@@ -609,9 +612,10 @@ def test_blocked_author_source_separates_unconfirmed_public_record(mock_fetch, m
     assert supplement_result["text"] == "Third-party work title"
     assert "content could not be retrieved" in instructions
     assert "do not infer or invent its contents or claim to have read that original URL" in instructions
-    assert "If web search is available, use it" in instructions
-    assert "Search those keywords for independent public sources" in instructions
-    assert "from the original URL, which was not read directly" in instructions
+    assert source["public_search_keywords"] == "Ada Example"
+    assert "public web search tool (web_search_preview) automatically" in instructions
+    assert "institutional pages, and publications" in instructions
+    assert "original URL was not read directly, including HTTP 403" in instructions
     assert "identity link comes from public records and has not been confirmed by the user" in instructions
 
 
@@ -637,8 +641,8 @@ def test_retrieval_exposes_failure_fields(mock_fetch, monkeypatch, status, cause
     assert result["status_code"] == result["http_status"] == status
     assert result["content_retrieved"] is False
     assert result["error_type"] == kind
-    assert "paste" in result["suggested_next_step"]
-    assert "screenshot or PDF" in result["suggested_next_step"]
+    assert "paste" in result["suggested_next_step"].lower()
+    assert all(item in result["suggested_next_step"] for item in ("screenshot", "PDF"))
 
 
 def test_link_context_appends_the_same_sources_it_serializes(monkeypatch):

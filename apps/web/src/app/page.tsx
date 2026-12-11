@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { api, ApiError, UNAUTHORIZED_EVENT, type ChatBody, type Conversation, type Message, type ProjectListItem, type User } from "@/lib/api/client";
-import { streamChat, subscribeToSync, type ChatEvent } from "@/lib/api/stream";
+import { streamChat, subscribeToSync } from "@/lib/api/stream";
 import { Sidebar } from "@/components/sidebar";
 import { CreateProjectDialog } from "@/components/create-project-dialog";
 import { PickProjectDialog } from "@/components/pick-project-dialog";
@@ -17,6 +17,7 @@ import { ProjectWorkspace } from "@/components/project-workspace";
 import { ImageCancelled, ImageProgress } from "@/components/chat/image-progress";
 import { createStreamingResponse, StreamingTurn, type TurnAttachment, type TurnOptions } from "@/components/chat/streaming-turn";
 import { Composer } from "@/components/chat/composer";
+import { WebFetchNoticeList, type WebFetchFailure } from "@/components/chat/web-fetch-notice";
 import { AssistantModelBadge, Attachment, FileAttachment, MessageUsage, RichText, Sources, ThoughtProcess } from "@/components/chat/message";
 import { AccountDialog, UserManagementDialog } from "@/components/account-dialog";
 
@@ -50,41 +51,7 @@ type Turn = {
 };
 type ActiveRequest = { request: AbortController; sync: AbortController };
 
-type WebFetchFailure = Extract<ChatEvent, { type: "web_fetch_failed" }>;
 type WebFetchNotices = { assistantId: string; failures: WebFetchFailure[] };
-
-const webFetchLabels: ReadonlyMap<string, string> = new Map([
-  ["blocked", "\u7ad9\u70b9\u62d2\u7edd\u81ea\u52a8\u8bbf\u95ee"],
-  ["rate_limited", "\u8bf7\u6c42\u8fc7\u4e8e\u9891\u7e41"],
-  ["timeout", "\u8bfb\u53d6\u8d85\u65f6"],
-  ["not_found", "\u9875\u9762\u4e0d\u5b58\u5728"],
-  ["server_error", "\u7ad9\u70b9\u670d\u52a1\u5f02\u5e38"],
-  ["policy_denied", "\u5b89\u5168\u7b56\u7565\u9650\u5236"],
-  ["empty_content", "\u9875\u9762\u6b63\u6587\u4e3a\u7a7a"],
-]);
-
-function WebFetchNoticeList({ failures }: { failures: WebFetchFailure[] }) {
-  return (
-    <div role="status" className="print:hidden space-y-2">
-      {failures.map(({ url, status_code, error_type, reason, suggested_next_step }) => {
-        const hasUploadSuggestion =
-          /paste.*(?:page )?text/i.test(suggested_next_step) &&
-          /upload.*(?:screenshot|PDF)/i.test(suggested_next_step);
-        return (
-          <div key={url} className="min-w-0 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm">
-            <p lang="zh" className="break-all font-medium text-destructive">
-              {"\u8be5\u94fe\u63a5\u672a\u80fd\u8bfb\u53d6\uff1a"}{url}{status_code !== null && `\uff08HTTP ${status_code}\uff09`}{"\uff1a"}
-              {webFetchLabels.get(error_type) ?? "\u8bfb\u53d6\u5931\u8d25"}
-            </p>
-            <p className="[overflow-wrap:anywhere]">{reason}</p>
-            <p className="[overflow-wrap:anywhere]">{suggested_next_step}</p>
-            {!hasUploadSuggestion && <p lang="zh">{"\u53ef\u4ee5\u7c98\u8d34\u9875\u9762\u6587\u5b57\u6216\u4e0a\u4f20\u622a\u56fe/PDF\u3002"}</p>}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 function threadKey(selection: Selection): ThreadKey {
   return selection.id ?? selection;
