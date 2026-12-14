@@ -10,6 +10,7 @@ import { api, fileUrl, type FileMetadata } from "@/lib/api/client";
 type Upload = { id: number; name: string; file?: FileMetadata; error?: string };
 type Props = {
   dropTarget: RefObject<HTMLElement | null>;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
   model?: { display_name: string; capabilities: { vision: boolean } };
   ready: boolean;
   busy: boolean;
@@ -18,7 +19,7 @@ type Props = {
   onStop: () => void;
 };
 
-export function Composer({ dropTarget, model, ready, busy, stopping, onSend, onStop }: Props) {
+export function Composer({ dropTarget, textareaRef, model, ready, busy, stopping, onSend, onStop }: Props) {
   const [draft, setDraft] = useState("");
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [warning, setWarning] = useState("");
@@ -142,7 +143,7 @@ export function Composer({ dropTarget, model, ready, busy, stopping, onSend, onS
           }} />
         <Button type="button" size="icon" variant="ghost" aria-label="Attach files" disabled={!canAttach}
           onClick={() => input.current?.click()}><Plus /></Button>
-        <textarea aria-label="Message" rows={1} value={draft} disabled={busy}
+        <textarea ref={textareaRef} aria-label="Message" rows={1} value={draft} disabled={busy}
           placeholder={model ? `Message ${model.display_name}` : "Select a model to start chatting"}
           className="field-sizing-content block max-h-36 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-1.5 text-base outline-none"
           onChange={(event) => setDraft(event.target.value)}

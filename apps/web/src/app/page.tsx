@@ -19,6 +19,7 @@ import { createStreamingResponse, StreamingTurn, type TurnAttachment, type TurnO
 import { Composer } from "@/components/chat/composer";
 import { ModelOptionLabel, ModelTriggerLabel } from "@/components/chat/model-label";
 import { effortOptions, modelDescription, readModelChoice, reasoningEffortLabel, resolveModel, saveModelChoice } from "@/lib/chat-model-choice";
+import { bindChatViewport, dismissComposerOnSwipe, type TouchPoint } from "@/lib/chat-viewport";
 import { WebFetchNoticeList, type WebFetchFailure } from "@/components/chat/web-fetch-notice";
 import { AssistantModelBadge, Attachment, FileAttachment, MessageUsage, RichText, Sources } from "@/components/chat/message";
 import { AccountDialog, UserManagementDialog } from "@/components/account-dialog";
@@ -198,6 +199,14 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const effortLabel = supportsReasoning ? reasoningEffortLabel(effort, model.capabilities.reasoning_efforts) : null;
   const messages = current?.messages;
   const actionsDisabled = !!turn || switchingBranch || messages?.at(-1)?.status === "streaming";
+  const chatViewport = useRef<HTMLDivElement>(null);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  const messageTouchStart = useRef<TouchPoint | null>(null);
+
+  useLayoutEffect(() => {
+    const container = chatViewport.current;
+    if (container) return bindChatViewport(container);
+  }, []);
   const turnParent = turn?.options.regenerate_from_user_message_id ?? turn?.options.parent_message_id;
   const notices = webFetchNotices.get(key);
   const visibleMessages = turnParent === undefined ? messages : messages?.slice(
@@ -714,11 +723,11 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   };
 
   return (
-    <div className="chat-print-layout flex h-dvh overflow-hidden">
+    <div ref={chatViewport} className="chat-viewport chat-print-layout flex h-dvh flex-col overflow-hidden overscroll-none md:flex-row">
       <aside id="desktop-sidebar" className={`print:hidden relative isolate z-10 w-72 shrink-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${desktopSidebarOpen ? "hidden md:block" : "hidden"}`}>
         <Sidebar {...sidebarProps} searchInput={desktopSearch} />
       </aside>
-      <main className="chat-print-layout flex min-w-0 flex-1 flex-col">
+      <main className="chat-print-layout flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <header className="print:hidden grid h-[calc(4rem+env(safe-area-inset-top))] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b bg-background px-3 pt-[env(safe-area-inset-top)] dark:bg-card md:px-5">
           <Button
             variant="ghost"
@@ -840,8 +849,20 @@ function ChatShell({ user, onUserChange, onSignOut }: {
               }}>Retry</Button>
             </div>
           )}
-  <section ref={messageList} aria-label="Messages"
-            className={`chat-print-layout min-h-0 min-w-0 max-w-full flex-1 bg-background px-4 [overflow-anchor:none] print:px-0 ${mobileOpen ? "overflow-y-hidden" : "overflow-y-auto"}`}
+          <section ref={messageList} aria-label="Messages"
+            className={`chat-print-layout min-h-0 min-w-0 max-w-full flex-1 overscroll-contain bg-background px-4 [overflow-anchor:none] print:px-0 ${mobileOpen ? "overflow-y-hidden" : "overflow-y-auto"}`}
+            onTouchStart={(event) => {
+              messageTouchStart.current = event.touches.length === 1 ? event.touches[0] : null;
+            }}
+            onTouchMove={(event) => {
+              if (event.touches.length !== 1) {
+                messageTouchStart.current = null;
+                return;
+              }
+              dismissComposerOnSwipe(messageTouchStart.current, event.touches[0], composerInput.current);
+            }}
+            onTouchEnd={() => { messageTouchStart.current = null; }}
+            onTouchCancel={() => { messageTouchStart.current = null; }}
             onScroll={(event) => {
               const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
               followMessages.current = scrollHeight - scrollTop - clientHeight <= 80;
@@ -970,9 +991,9 @@ function ChatShell({ user, onUserChange, onSignOut }: {
               </div>
             )}
           </section>
-          <footer className="print:hidden bg-background px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+          <footer className="print:hidden shrink-0 bg-background px-4 pb-[calc(1rem+var(--chat-safe-area-bottom,env(safe-area-inset-bottom)))] pt-2 sm:pb-[calc(1.5rem+var(--chat-safe-area-bottom,env(safe-area-inset-bottom)))]">
             {current?.sendError && <p role="alert" className="mx-auto mb-2 max-w-3xl rounded-lg bg-destructive/10 p-2 text-sm text-destructive">{current.sendError}</p>}
-            <Composer key={composerVersion} dropTarget={chatDropTarget} model={model} ready={!switchingBranch && (!selection.id || !!current?.messages)}
+            <Composer key={composerVersion} dropTarget={chatDropTarget} textareaRef={composerInput} model={model} ready={!switchingBranch && (!selection.id || !!current?.messages)}
               busy={!!turn} stopping={!!turn?.stopping} onSend={sendMessage} onStop={stop} />
             <div className="mx-auto mt-1 flex max-w-3xl justify-end">
               <DropdownMenu key={composerVersion}>

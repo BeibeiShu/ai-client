@@ -217,6 +217,25 @@ html.dark {
   }
 }
 
+@media screen and (width < 48rem) {
+  html:has(.chat-viewport),
+  body:has(.chat-viewport) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  .chat-viewport {
+    position: fixed;
+    inset: var(--chat-viewport-top, 0px) 0 auto;
+    height: var(--chat-viewport-height, 100dvh);
+    --chat-safe-area-bottom: clamp(
+      0px,
+      calc(env(safe-area-inset-bottom) - (100dvh - var(--chat-viewport-height, 100dvh))),
+      env(safe-area-inset-bottom)
+    );
+  }
+}
+
 @media print {
   html,
   body,
