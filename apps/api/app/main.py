@@ -91,7 +91,7 @@ def create_app() -> FastAPI:
         allow_origin_regex=r"^https?://.+" if wildcard_cors else None,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-Account-ID"],
     )
     return app
 

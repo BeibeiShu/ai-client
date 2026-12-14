@@ -2,6 +2,7 @@ from decimal import Decimal
 from secrets import token_urlsafe
 from uuid import UUID
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -143,6 +144,88 @@ def test_azure_standard_prices_apply_by_model_and_request_context(client, migrat
         usage = result.json()
         assert (usage["total_tokens"], usage["unpriced_tokens"]) == (1_088_402, 0)
         assert Decimal(usage["estimated_nok"]) == Decimal(expected)
+
+
+@pytest.mark.parametrize(("deployment", "input_nok", "output_nok"), [
+    ("gpt-6.1-terra", "1.968", "4.92"),
+    ("gpt-6-luna", "0.1968", "0.492"),
+    ("gpt-6.2-luna", "0.1968", "0.492"),
+])
+def test_terra_and_luna_usage_prices(client, migrated_database, monkeypatch, deployment, input_nok, output_nok):
+    from app.main import app
+
+    settings = app.state.settings
+    monkeypatch.setattr(settings, "azure_token_prices_usd_per_million", {})
+    monkeypatch.setattr(settings, "usd_to_nok", Decimal("9.84"))
+    owner = UUID(client.get("/api/v1/auth/me").json()["id"])
+    with Session(migrated_database) as session:
+        provider = Provider(user_id=owner, type="azure_foundry", name="Azure", base_url="", credential_ref="")
+        session.add(provider)
+        session.flush()
+        model = AIModel(provider_id=provider.id, display_name=deployment, deployment_name=deployment)
+        session.add(model)
+        session.flush()
+        model_id = model.id
+        session.add(UsageLog(user_id=owner, model_id=model_id, input_tokens=200_000, cached_tokens=25_000))
+        session.commit()
+
+    result = client.get("/api/v1/auth/me/usage")
+    assert result.status_code == 200
+    usage = result.json()
+    assert (usage["total_tokens"], usage["unpriced_tokens"]) == (200_000, 0)
+    assert Decimal(usage["estimated_nok"]) == Decimal(input_nok)
+
+    with Session(migrated_database) as session:
+        session.add(UsageLog(user_id=owner, model_id=model_id, output_tokens=100_000))
+        session.commit()
+
+    result = client.get("/api/v1/auth/me/usage")
+    assert result.status_code == 200
+    usage = result.json()
+    assert (usage["total_tokens"], usage["unpriced_tokens"]) == (300_000, 0)
+    assert Decimal(usage["estimated_nok"]) == Decimal(input_nok) + Decimal(output_nok)
+
+
+def test_switch_signed_in_accounts_and_sign_out_individually(client):
+    auth = "/api/v1/auth"
+    me = f"{auth}/me"
+    admin = client.get(me).json()
+    credentials = {"username": "second-account", "password": token_urlsafe(18)}
+    created = client.post("/api/v1/admin/users", json=credentials | {
+        "email": "second@example.test", "display_name": "Second Account",
+    })
+    assert created.status_code == 201
+    account_id = created.json()["id"]
+    assert client.post(f"{auth}/switch", json={"account_id": account_id}).status_code == 404
+
+    login = client.post(f"{auth}/login", json=credentials)
+    assert login.status_code == 200
+    saved = [cookie for cookie in login.headers.get_list("set-cookie") if f"_account_{admin['id']}=" in cookie]
+    assert len(saved) == 1 and "HttpOnly" in saved[0] and "Path=/api/v1/auth" in saved[0]
+    assert client.get(me).json()["id"] == account_id
+    assert client.get(f"{auth}/accounts").json() == [{"id": admin["id"], "username": admin["username"]}]
+    assert client.get("/api/v1/admin/users").status_code == 403
+    stale = client.patch(f"{me}/preferences", json={"theme": "dark"}, headers={"X-Account-ID": admin["id"]})
+    assert stale.status_code == 409
+    assert client.get(me).json()["theme"] == login.json()["theme"]
+
+    assert client.post(f"{auth}/switch", json={"account_id": admin["id"]}).status_code == 204
+    assert client.get(me).json()["id"] == admin["id"]
+    assert client.get("/api/v1/admin/users").status_code == 200
+    assert client.post(f"{auth}/switch", json={"account_id": account_id}).status_code == 204
+    assert client.get(me).json()["id"] == account_id
+
+    assert client.post(f"{auth}/logout").status_code == 204
+    assert client.get(me).json()["id"] == admin["id"]
+    assert client.get(f"{auth}/accounts").json() == []
+    assert client.post(f"{auth}/switch", json={"account_id": account_id}).status_code == 404
+    assert client.post(f"{auth}/login", json=credentials).status_code == 200
+    assert client.post(f"{auth}/switch", json={"account_id": admin["id"]}).status_code == 204
+    assert client.patch(f"/api/v1/admin/users/{account_id}", json={"is_active": False}).status_code == 204
+    assert client.get(f"{auth}/accounts").json() == []
+    assert client.post(f"{auth}/switch", json={"account_id": account_id}).status_code == 404
+    assert client.post(f"{auth}/logout").status_code == 204
+    assert client.get(me).status_code == 401
 
 
 def test_admin_status_and_password_management_revokes_sessions(client):

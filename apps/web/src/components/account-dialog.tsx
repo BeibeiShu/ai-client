@@ -25,7 +25,6 @@ function UsageOverview({ usage }: { usage: UsageSummary }) {
     <div className="space-y-1">
       <p className="font-medium">{usage.total_tokens.toLocaleString()} tokens · {formatCost(usage)}</p>
       <p className="text-xs text-muted-foreground">Estimated figures for reference only.</p>
-      <p className="text-xs text-muted-foreground">USD 1 = NOK {usage.usd_nok_rate}</p>
       {usage.unpriced_tokens > 0 && (
         <p className="text-xs text-muted-foreground">{usage.unpriced_tokens.toLocaleString()} tokens without a configured price.</p>
       )}

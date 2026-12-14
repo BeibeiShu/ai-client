@@ -1,18 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState, type Ref } from "react";
-import { Ellipsis, LogOut, Plus, Search, Settings, Users } from "lucide-react";
+import { Ellipsis, Plus, Search } from "lucide-react";
 
 import { conversationDragType, ProjectsGroup, sourceProjectDragPrefix } from "@/components/projects-group";
+import { SidebarAccountMenu } from "@/components/sidebar-account-menu";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { api, type Conversation, type ConversationSearchItem } from "@/lib/api/client";
+import { api, type Conversation, type ConversationSearchItem, type SignedInAccount } from "@/lib/api/client";
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "The request failed.";
 }
 
-export function Sidebar({ activeId, select, onChange, updated, busy, unread, streaming, username, openAccount, openUserManagement, openSettings, logout, loggingOut, searchInput, projectRefreshKey, activeProjectId, onProjectSelect, onNewProject, onMoveToProject, onDropConversation, updatingProject }: {
+export function Sidebar({ activeId, select, onChange, updated, busy, unread, streaming, username, openAccount, openUserManagement, openSettings, logout, loggingOut, signedInAccounts, switchAccount, switchingAccount, searchInput, projectRefreshKey, activeProjectId, onProjectSelect, onNewProject, onMoveToProject, onDropConversation, updatingProject }: {
   onMoveToProject: (conversation: Conversation) => void;
   onDropConversation: (conversationId: string, projectId: string | null) => void;
   updatingProject: boolean;
@@ -27,6 +28,9 @@ export function Sidebar({ activeId, select, onChange, updated, busy, unread, str
   openSettings: () => void;
   logout: () => void;
   loggingOut: boolean;
+  signedInAccounts: SignedInAccount[];
+  switchAccount: (accountId: string) => void;
+  switchingAccount: boolean;
   updated: number;
   busy: boolean;
   unread: ReadonlySet<string>;
@@ -162,8 +166,6 @@ export function Sidebar({ activeId, select, onChange, updated, busy, unread, str
       <div data-slot="sidebar-header" className="flex min-w-0 items-center gap-2.5 px-1 text-sm font-semibold tracking-tight">
         <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-lg bg-primary text-xs text-primary-foreground">AI</span>
         <span className="min-w-0 flex-1 truncate">AI Client</span>
-        {openUserManagement && <Button size="icon" variant="ghost" title="User management"
-          aria-label="User management" aria-haspopup="dialog" onClick={openUserManagement}><Users /></Button>}
       </div>
       <Button variant="outline" className="w-full justify-start" disabled={busy} onClick={() => select(null)}><Plus /> New Chat</Button>
       <div className="flex items-center gap-2 rounded-md border bg-background px-3 text-muted-foreground focus-within:ring-2 focus-within:ring-ring">
@@ -292,17 +294,10 @@ export function Sidebar({ activeId, select, onChange, updated, busy, unread, str
           </>
         )}
       </nav>
-      <footer className="flex shrink-0 items-center justify-between gap-2 overflow-hidden border-t pt-3">
-        <Button variant="ghost" size="sm" className="min-w-0 flex-1 truncate justify-start px-2 text-muted-foreground"
-          disabled={loggingOut} onClick={openAccount} title={username} aria-label={`Account: ${username}`} aria-haspopup="dialog">
-          <span className="truncate">{username}</span>
-        </Button>
-        <Button variant="ghost" size="sm" className="shrink-0" disabled={loggingOut} onClick={openSettings} aria-haspopup="dialog">
-          <Settings /> Settings
-        </Button>
-        <Button variant="ghost" size="sm" className="shrink-0" disabled={loggingOut} onClick={logout}>
-          <LogOut /> {loggingOut ? "Signing out…" : "Sign out"}
-        </Button>
+      <footer className="shrink-0 border-t pt-3">
+        <SidebarAccountMenu username={username} openAccount={openAccount} openSettings={openSettings}
+          openUserManagement={openUserManagement} logout={logout} loggingOut={loggingOut}
+          signedInAccounts={signedInAccounts} switchAccount={switchAccount} switchingAccount={switchingAccount} />
       </footer>
     </div>
   );

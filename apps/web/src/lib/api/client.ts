@@ -4,6 +4,7 @@ export type Conversation = components["schemas"]["ConversationRead"];
 export type Message = components["schemas"]["MessageRead"];
 export type FileMetadata = components["schemas"]["FileMetadata"];
 export type User = components["schemas"]["UserInfo"];
+export type SignedInAccount = components["schemas"]["SignedInAccount"];
 export type AccountUpdate = components["schemas"]["AccountUpdate"];
 export type AccountCreate = components["schemas"]["AccountCreate"];
 export type UsageSummary = components["schemas"]["UsageSummary"];
@@ -71,15 +72,42 @@ export class ApiError extends Error {
 }
 
 export const UNAUTHORIZED_EVENT = "api:unauthorized";
+export const ACCOUNT_SESSION_CHANNEL = "ai-client-account-session";
+
+let activeAccountId: string | undefined;
+
+export function setActiveAccountId(accountId: string) {
+  activeAccountId = accountId;
+}
+
+export function notifyAccountSessionChange() {
+  if (typeof BroadcastChannel !== "undefined") {
+    const channel = new BroadcastChannel(ACCOUNT_SESSION_CHANNEL);
+    channel.postMessage(null);
+    channel.close();
+    return;
+  }
+  try {
+    window.localStorage.setItem(ACCOUNT_SESSION_CHANNEL, "changed");
+    window.localStorage.removeItem(ACCOUNT_SESSION_CHANNEL);
+  } catch {
+    // The API still rejects requests that carry the previous account ID.
+  }
+}
 
 export async function apiFetch(path: string, init?: RequestInit): Promise<globalThis.Response> {
-  const response = await fetch(`${getApiBaseUrl()}${path}`, { ...init, credentials: "include" });
+  const headers = new Headers(init?.headers);
+  if (activeAccountId) headers.set("X-Account-ID", activeAccountId);
+  const response = await fetch(`${getApiBaseUrl()}${path}`, { ...init, headers, credentials: "include" });
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/v1/auth/login" && !init?.signal?.aborted && typeof window !== "undefined") {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     }
     const payload = await response.json().catch(() => null);
     const error = payload?.error;
+    if (error?.code === "active_account_changed" && !init?.signal?.aborted && typeof window !== "undefined") {
+      window.location.reload();
+    }
     throw new ApiError(
       typeof error?.code === "string" ? error.code : "request_failed",
       typeof error?.message === "string" ? error.message : `Request failed (${response.status}).`,
@@ -132,6 +160,10 @@ export const api = {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }),
   }),
   logout: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
+  signedInAccounts: (signal: AbortSignal) => request<SignedInAccount[]>("/api/v1/auth/accounts", { signal, cache: "no-store" }),
+  switchAccount: (accountId: string) => request<void>("/api/v1/auth/switch", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ account_id: accountId }),
+  }),
   create: (body: components["schemas"]["ConversationCreate"] & { project_id?: string }, signal: AbortSignal) =>
     request<Conversation>("/api/v1/conversations", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,

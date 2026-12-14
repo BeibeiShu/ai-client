@@ -22,6 +22,9 @@ async def get_current_user(request: Request, session: DBSession) -> User:
             User.is_active.is_(True),
         ))
         if user is not None and user.password_hash and verify_session(token, settings, user):
+            expected = request.headers.get("X-Account-ID")
+            if expected is not None and expected != str(user.id):
+                raise APIError(409, "active_account_changed", "The active account changed. Reload to continue.")
             return user
     raise APIError(401, "unauthorized", "Authentication required.")
 

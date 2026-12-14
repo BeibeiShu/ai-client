@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import { api, ApiError, UNAUTHORIZED_EVENT, type ChatBody, type Conversation, type Message, type ProjectListItem, type User } from "@/lib/api/client";
+import { ACCOUNT_SESSION_CHANNEL, api, ApiError, notifyAccountSessionChange, setActiveAccountId, UNAUTHORIZED_EVENT, type ChatBody, type Conversation, type Message, type ProjectListItem, type SignedInAccount, type User } from "@/lib/api/client";
 import { streamChat, subscribeToSync } from "@/lib/api/stream";
 import { Sidebar } from "@/components/sidebar";
 import { CreateProjectDialog } from "@/components/create-project-dialog";
@@ -67,25 +67,39 @@ export default function Home() {
 
   useEffect(() => {
     const controller = new AbortController();
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(ACCOUNT_SESSION_CHANNEL);
+    if (channel) channel.onmessage = () => window.location.reload();
+    function onStorage(event: StorageEvent) {
+      if (event.key === ACCOUNT_SESSION_CHANNEL && event.newValue) window.location.reload();
+    }
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) window.location.reload();
+    }
     function onUnauthorized() {
       controller.abort();
       signOutLocally();
     }
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("storage", onStorage);
     void api.me(controller.signal).then((user) => {
       if (controller.signal.aborted) return;
       if (isTheme(user.theme)) rememberTheme(user.theme);
+      setActiveAccountId(user.id);
       setUser(user);
     }).catch((error) => {
       if (!controller.signal.aborted) setAuthError(errorMessage(error));
     });
     return () => {
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
       controller.abort();
     };
   }, [signOutLocally, authAttempt]);
 
-  if (user) return <ChatShell user={user} onUserChange={setUser} onSignOut={signOutLocally} />;
+  if (user) return <ChatShell user={user} onUserChange={setUser} />;
   return (
     <main className="grid min-h-dvh place-items-center px-4 text-center">
       {authError ? (
@@ -101,10 +115,9 @@ export default function Home() {
   );
 }
 
-function ChatShell({ user, onUserChange, onSignOut }: {
+function ChatShell({ user, onUserChange }: {
   user: User;
   onUserChange: (user: User) => void;
-  onSignOut: () => void;
 }) {
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -168,7 +181,17 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const [webFetchNotices, setWebFetchNotices] = useState(new Map<ThreadKey, WebFetchNotices>());
   const [unread, setUnread] = useState(new Set<string>());
   const [loggingOut, setLoggingOut] = useState(false);
-  const [logoutError, setLogoutError] = useState("");
+  const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [sessionError, setSessionError] = useState("");
+  const [signedInAccounts, setSignedInAccounts] = useState<SignedInAccount[]>([]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.signedInAccounts(controller.signal).then(setSignedInAccounts).catch((error) => {
+      if (!controller.signal.aborted) setSessionError(errorMessage(error));
+    });
+    return () => controller.abort();
+  }, [user.id]);
 
   const active = useRef(new Map<ThreadKey, ActiveRequest>());
   const threadRequest = useRef<AbortController | null>(null);
@@ -176,6 +199,14 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const mobileSearch = useRef<HTMLInputElement>(null);
   const jumpTarget = useRef<HTMLElement>(null);
   const messageList = useRef<HTMLElement>(null);
+  const chatViewport = useRef<HTMLDivElement>(null);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  const messageTouchStart = useRef<TouchPoint | null>(null);
+
+  useLayoutEffect(() => {
+    const container = chatViewport.current;
+    if (container) return bindChatViewport(container);
+  }, []);
   const followMessages = useRef(true);
   const key = threadKey(selection);
   const current = threads.get(key);
@@ -199,14 +230,6 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   const effortLabel = supportsReasoning ? reasoningEffortLabel(effort, model.capabilities.reasoning_efforts) : null;
   const messages = current?.messages;
   const actionsDisabled = !!turn || switchingBranch || messages?.at(-1)?.status === "streaming";
-  const chatViewport = useRef<HTMLDivElement>(null);
-  const composerInput = useRef<HTMLTextAreaElement>(null);
-  const messageTouchStart = useRef<TouchPoint | null>(null);
-
-  useLayoutEffect(() => {
-    const container = chatViewport.current;
-    if (container) return bindChatViewport(container);
-  }, []);
   const turnParent = turn?.options.regenerate_from_user_message_id ?? turn?.options.parent_message_id;
   const notices = webFetchNotices.get(key);
   const visibleMessages = turnParent === undefined ? messages : messages?.slice(
@@ -655,15 +678,34 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   }
 
   async function logout() {
-    if (loggingOut) return;
+    if (loggingOut || switchingAccount) return;
     setLoggingOut(true);
-    setLogoutError("");
+    setSessionError("");
     try {
       await api.logout();
-      onSignOut();
+      notifyAccountSessionChange();
+      window.location.reload();
     } catch (error) {
-      setLogoutError(errorMessage(error));
+      setSessionError(errorMessage(error));
       setLoggingOut(false);
+    }
+  }
+
+  async function switchAccount(accountId: string) {
+    if (loggingOut || switchingAccount) return;
+    setSwitchingAccount(true);
+    setSessionError("");
+    setMobileOpen(false);
+    try {
+      await api.switchAccount(accountId);
+      notifyAccountSessionChange();
+      window.location.reload();
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "account_session_unavailable") {
+        setSignedInAccounts((accounts) => accounts.filter(({ id }) => id !== accountId));
+      }
+      setSessionError(errorMessage(error));
+      setSwitchingAccount(false);
     }
   }
 
@@ -716,6 +758,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
       setPromptEditor("global");
     },
     logout: () => void logout(), loggingOut,
+    signedInAccounts, switchingAccount, switchAccount: (id: string) => void switchAccount(id),
     projectRefreshKey,
     activeProjectId: projectView ?? conversation?.project_id,
     onProjectSelect: showProject,
@@ -838,7 +881,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
               }} />
           )}
           {projectMoveError && <p role="alert" className="print:hidden border-b px-5 py-2 text-sm text-destructive">{projectMoveError}</p>}
-          {logoutError && <p role="alert" className="print:hidden border-b px-5 py-2 text-sm text-destructive">{logoutError}</p>}
+          {sessionError && <p role="alert" className="print:hidden border-b px-5 py-2 text-sm text-destructive">{sessionError}</p>}
           {modelError && (
             <div className="print:hidden flex items-center justify-between gap-2 border-b bg-destructive/10 px-5 py-2">
               <p role="alert" className="text-sm text-destructive">{modelError}</p>
