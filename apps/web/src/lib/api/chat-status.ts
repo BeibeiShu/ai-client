@@ -1,4 +1,4 @@
-const stages = ["reading_links", "thinking", "searching", "search_completed"] as const;
+const stages = ["reading_links", "thinking", "searching", "search_completed", "retrying_document"] as const;
 
 type ChatStage = typeof stages[number];
 

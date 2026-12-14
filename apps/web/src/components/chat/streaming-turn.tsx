@@ -1,6 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
-import { AssistantModelBadge, Attachment, MessageUsage, RichText, Sources, ThoughtProcess, type RagMetadata } from "./message";
+import { AssistantModelBadge, Attachment, MessageUsage, RichText, Sources, type RagMetadata } from "./message";
 import { WebFetchNoticeList, type WebFetchFailure } from "./web-fetch-notice";
 import type { ChatBody, Message } from "@/lib/api/client";
 import type { ModelAttribution } from "@/lib/api/stream";
@@ -8,23 +8,21 @@ import type { ModelAttribution } from "@/lib/api/stream";
 export type TurnAttachment = { id: string; kind: string; filename?: string } & RagMetadata;
 export type TurnOptions = Pick<ChatBody, "parent_message_id" | "regenerate_from_user_message_id">;
 
-type StreamingResponse = ModelAttribution & Pick<Message, "citations" | "total_tokens"> & { text: string; reasoning: string; stageLabel: string; finished: boolean };
+type StreamingResponse = ModelAttribution & Pick<Message, "citations" | "total_tokens"> & { text: string; stageLabel: string; documentRetry?: string; finished: boolean };
 
 export function createStreamingResponse(reasoningEffort: Message["reasoning_effort"]) {
   let snapshot: StreamingResponse = {
-    text: "", reasoning: "", stageLabel: "", finished: false, model_id: null, model_name: null, reasoning_effort: reasoningEffort, citations: null, total_tokens: null,
+    text: "", stageLabel: "", finished: false, model_id: null, model_name: null, reasoning_effort: reasoningEffort, citations: null, total_tokens: null,
   };
   let text: string[] = [];
-  let reasoning: string[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
 
   function publish(patch?: Partial<StreamingResponse>) {
     clearTimeout(timer);
     timer = undefined;
-    snapshot = { ...snapshot, ...patch, text: snapshot.text + text.join(""), reasoning: snapshot.reasoning + reasoning.join("") };
+    snapshot = { ...snapshot, ...patch, text: snapshot.text + text.join("") };
     text = [];
-    reasoning = [];
     listeners.forEach((listener) => listener());
   }
 
@@ -34,8 +32,8 @@ export function createStreamingResponse(reasoningEffort: Message["reasoning_effo
       return () => { listeners.delete(listener); };
     },
     getSnapshot: () => snapshot,
-    append(kind: "text" | "reasoning", delta: string) {
-      (kind === "text" ? text : reasoning).push(delta);
+    append(delta: string) {
+      text.push(delta);
       timer ??= setTimeout(publish, 60);
     },
     publish,
@@ -62,17 +60,17 @@ export function StreamingTurn({ content, files, options, response, stopping, web
       </article>}
       <article className="min-w-0 max-w-full space-y-2">
         <AssistantModelBadge name={snapshot.model_name} effort={snapshot.reasoning_effort} />
-        {webFetchFailures && <WebFetchNoticeList failures={webFetchFailures} />}
-        {snapshot.finished ? (snapshot.reasoning && <ThoughtProcess text={snapshot.reasoning} />) : (
-          <details open className="w-full rounded-lg border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-            <summary className="cursor-pointer select-none font-medium">
-              Thought process and retrieval
-              <span role="status" className={`ml-2 ${!snapshot.text && !stopping ? "motion-safe:animate-pulse" : ""}`}>
-                {stopping ? "Stopping…" : snapshot.stageLabel || "Thinking…"}
-              </span>
-            </summary>
-            {snapshot.reasoning && <p className="whitespace-pre-wrap pt-2 [overflow-wrap:anywhere]">{snapshot.reasoning}</p>}
+        {!!webFetchFailures?.length && <WebFetchNoticeList failures={webFetchFailures} />}
+        {snapshot.documentRetry && (
+          <details className="rounded-lg border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+            <summary className="cursor-pointer font-medium">Document generation retried</summary>
+            <p className="mt-1">{snapshot.documentRetry}</p>
           </details>
+        )}
+        {!snapshot.finished && (
+          <p role="status" className={`text-sm text-muted-foreground ${!snapshot.text && !stopping ? "motion-safe:animate-pulse" : ""}`}>
+            {stopping ? "Stopping…" : snapshot.text ? "Responding…" : snapshot.stageLabel || "Thinking…"}
+          </p>
         )}
         {snapshot.text && <RichText text={snapshot.text} streaming={!snapshot.finished} cleanCitations />}
         <Sources citations={snapshot.citations} />

@@ -17,9 +17,10 @@ import { ProjectWorkspace } from "@/components/project-workspace";
 import { ImageCancelled, ImageProgress } from "@/components/chat/image-progress";
 import { createStreamingResponse, StreamingTurn, type TurnAttachment, type TurnOptions } from "@/components/chat/streaming-turn";
 import { Composer } from "@/components/chat/composer";
-import { readModelChoice, resolveModel, saveModelChoice } from "@/lib/chat-model-choice";
+import { ModelOptionLabel, ModelTriggerLabel } from "@/components/chat/model-label";
+import { effortOptions, modelDescription, readModelChoice, reasoningEffortLabel, resolveModel, saveModelChoice } from "@/lib/chat-model-choice";
 import { WebFetchNoticeList, type WebFetchFailure } from "@/components/chat/web-fetch-notice";
-import { AssistantModelBadge, Attachment, FileAttachment, MessageUsage, RichText, Sources, ThoughtProcess } from "@/components/chat/message";
+import { AssistantModelBadge, Attachment, FileAttachment, MessageUsage, RichText, Sources } from "@/components/chat/message";
 import { AccountDialog, UserManagementDialog } from "@/components/account-dialog";
 
 import { PromptDialog } from "@/components/chat/prompt-dialog";
@@ -27,12 +28,6 @@ import { currentTheme, rememberTheme, ThemePreference } from "@/components/theme
 import { isTheme, type Theme } from "@/lib/theme";
 
 import { activeBranch, downloadMarkdown, printConversation } from "@/lib/chat-export";
-
-const effortOptions = [
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-] as const;
 
 type Model = Awaited<ReturnType<typeof api.models>>[number];
 
@@ -200,6 +195,7 @@ function ChatShell({ user, onUserChange, onSignOut }: {
   );
   const preferredEffort = effortChoice?.selection === selection ? effortChoice.value : conversation?.reasoning_effort;
   const effort = supportsReasoning ? availableEfforts.find(({ value }) => value === preferredEffort)?.value ?? null : null;
+  const effortLabel = supportsReasoning ? reasoningEffortLabel(effort, model.capabilities.reasoning_efforts) : null;
   const messages = current?.messages;
   const actionsDisabled = !!turn || switchingBranch || messages?.at(-1)?.status === "streaming";
   const turnParent = turn?.options.regenerate_from_user_message_id ?? turn?.options.parent_message_id;
@@ -588,13 +584,12 @@ function ChatShell({ user, onUserChange, onSignOut }: {
             }
             break;
           case "text_delta":
-            response.append("text", event.delta);
+            response.append(event.delta);
             break;
           case "status_delta":
-            response.publish({ stageLabel: event.label });
-            break;
-          case "reasoning_summary_delta":
-            response.append("reasoning", event.delta);
+            response.publish(event.stage === "retrying_document"
+              ? { stageLabel: "Retrying document generation…", documentRetry: event.label }
+              : { stageLabel: event.label });
             break;
           case "usage": {
             const total = event.usage.input_tokens + event.usage.output_tokens;
@@ -877,11 +872,10 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                       )}
                       {message.status === "error" && <p role="alert" className="my-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">This message failed to complete.</p>}
                       {message.status === "stopped" && <p className="mb-2 text-xs text-muted-foreground">Response stopped</p>}
+                      {!turn && message.role === "assistant" && message.status === "streaming" && (
+                        <p role="status" className="mb-2 text-sm text-muted-foreground">Thinking…</p>
+                      )}
                       <div className="min-w-0 max-w-full space-y-2">
-                        {message.parts.filter((part) => part.type === "reasoning_summary").map((part) => (
-                          <ThoughtProcess key={part.id} text={part.text_content ?? ""}
-                                streaming={message.status === "streaming"} />
-                        ))}
                         {message.parts.map((part) => part.type === "text" ? (
                           message.role === "assistant"
                             ? <RichText key={part.id} text={part.text_content ?? ""}
@@ -983,12 +977,12 @@ function ChatShell({ user, onUserChange, onSignOut }: {
             <div className="mx-auto mt-1 flex max-w-3xl justify-end">
               <DropdownMenu key={composerVersion}>
                 <DropdownMenuTrigger render={<Button type="button" size="xs" variant="ghost" />}
-                  aria-label={model ? `AI model: ${model.display_name}` : "Select AI model"}
-                  className="max-w-[50vw] min-w-0 sm:max-w-48">
-                  <span className="truncate">{model?.display_name ?? "Model"}</span>
+                  aria-label={model ? `AI model: ${model.display_name}${effortLabel ? `, reasoning effort: ${effortLabel}` : ""}` : "Select AI model"}
+                  className="max-w-full min-w-0">
+                  <ModelTriggerLabel name={model?.display_name ?? "Model"} effort={effortLabel} />
                   <ChevronDown className="size-3 shrink-0" />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="end" className="w-[min(17rem,calc(100vw-1.5rem))]">
+                <DropdownMenuContent side="top" align="end" className="w-[min(20rem,calc(100vw-1.5rem))]">
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>AI model</DropdownMenuLabel>
                     {models.length ? (
@@ -997,12 +991,8 @@ function ChatShell({ user, onUserChange, onSignOut }: {
                         setModelChoice({ conversationId: selection.id, modelId });
                       }}>
                         {models.map((item) => (
-                          <DropdownMenuRadioItem key={item.id} value={item.id} closeOnClick disabled={!!turn} className="flex items-center justify-between">
-                            <span className="min-w-0 truncate" title={item.display_name}>{item.display_name}</span>
-                            <span className="ml-auto flex shrink-0 items-center gap-1">
-                              {item.capabilities.vision && <Badge variant="secondary">Vision</Badge>}
-                              {item.capabilities.reasoning && <Badge variant="secondary">Reasoning</Badge>}
-                            </span>
+                          <DropdownMenuRadioItem key={item.id} value={item.id} closeOnClick disabled={!!turn}>
+                            <ModelOptionLabel name={item.display_name} description={modelDescription(item.deployment_name)} />
                           </DropdownMenuRadioItem>
                         ))}
                       </DropdownMenuRadioGroup>

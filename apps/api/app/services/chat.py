@@ -612,7 +612,9 @@ async def build_request(
         not presentation_request
         and IMAGE_REQUEST.match(user_text)
         and settings is not None and image_configured(settings)
-        and turn.deployment.startswith(("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-luna"))
+        and turn.deployment.startswith(
+            ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-luna")
+        )
     ):
         tools.append(IMAGE_TOOL)
     required_document = turn.requested_document_format is not None and not has_links
@@ -834,6 +836,14 @@ async def stream_turn(
                     document_format == "html" or invalid_artifact or request.web_search
                 ):
                     retried_document = True
+                    if notice := status_frame(
+                        stage="retrying_document",
+                        label=(
+                            "A tool call returned invalid arguments."
+                            if invalid_artifact else "The first attempt did not produce a document."
+                        ),
+                    ):
+                        yield notice
                     close = getattr(upstream, "aclose", None)
                     if close is not None:
                         await close()

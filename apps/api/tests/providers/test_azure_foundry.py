@@ -473,6 +473,8 @@ def test_transport_errors_hide_credentials(build_adapter, exception_type, code):
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(("model", "deployment"), [
     ("gpt-6.2-luna", "gpt-6-luna"),
+    ("gpt-6-luna", "gpt-6-luna"),
+    ("gpt-6.1-terra", "gpt-6.1-terra"),
     ("gpt-6.2-sol", "gpt-6.2-sol"),
     ("gpt-6.2-astra", "gpt-6.2-astra"),
 ])

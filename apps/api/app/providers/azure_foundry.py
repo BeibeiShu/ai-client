@@ -331,7 +331,7 @@ class AzureFoundryAdapter(ProviderAdapter):
             if content:
                 items.append({"role": message.role, "content": content})
         body: dict[str, Any] = {
-            # The application model ID is stable across Azure deployment renames.
+            # Accept the legacy deployment name from historical sessions.
             "model": "gpt-6-luna" if request.model == "gpt-6.2-luna" else request.model,
             "input": items,
             "store": False,

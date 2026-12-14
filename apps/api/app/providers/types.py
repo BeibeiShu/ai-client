@@ -112,7 +112,7 @@ class ReasoningSummaryDelta(BaseModel):
 
 class StatusDelta(BaseModel):
     type: Literal["status_delta"] = "status_delta"
-    stage: Literal["reading_links", "thinking", "searching", "search_completed"]
+    stage: Literal["reading_links", "thinking", "searching", "search_completed", "retrying_document"]
     label: str
 
 

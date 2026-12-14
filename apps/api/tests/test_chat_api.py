@@ -1141,16 +1141,39 @@ def test_chat_edits_pptx_backgrounds_with_generated_and_uploaded_images(
     assert "What would you like to revise?" in response.text
 
 
+def test_chat_reports_document_tool_retry(chat_setup, migrated_database, monkeypatch):
+    client, model_id, _ = chat_setup
+    with Session(migrated_database) as session:
+        session.get(AIModel, model_id).capabilities = {"tools": True}
+        session.commit()
+
+    attempts = []
+
+    async def scripted(self, request):
+        attempts.append(request.required_tool)
+        yield MessageEnd(finish_reason=FinishReason.STOP)
+
+    monkeypatch.setattr(FakeAdapter, "stream_chat", scripted)
+    events = frames(post_chat(client, create(client), "Create a downloadable report.html file."))
+
+    assert len(attempts) == 2
+    assert attempts[-1] == "document_file"
+    assert [data["label"] for name, data in events
+            if name == "status_delta" and data["stage"] == "retrying_document"] == [
+        "The first attempt did not produce a document."
+    ]
+
+
 def test_web_fetch_failed_events_precede_model_text(chat_setup, monkeypatch):
     client, _, _ = chat_setup
     blocked = "https://blocked.test/"
     success = "https://success.test/"
     legacy = "https://legacy.test/"
     sources = {
-        blocked: {"url": "https://redirected.test/", "original_url": blocked,
+        blocked: {"url": "https://redirected.test/", "original_url": blocked, "outcome": "failed",
                   "content_retrieved": False, "status_code": 403, "error_type": "blocked",
                   "reason": "Access denied.", "suggested_next_step": "Paste the page text."},
-        success: {"url": success, "content_retrieved": True, "http_status": 403},
+        success: {"url": success, "outcome": "complete", "content_retrieved": True, "http_status": 403},
         legacy: {"url": legacy, "outcome": "failed"},
     }
     fetched = []

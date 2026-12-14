@@ -7,6 +7,11 @@ test("parses structured chat progress", () => {
   assert.deepEqual(parseChatStatus(JSON.stringify(event)), event);
 });
 
+test("parses a retry event with its reason", () => {
+  const event = { type: "status_delta", stage: "retrying_document", label: "The first attempt did not produce a document." };
+  assert.deepEqual(parseChatStatus(JSON.stringify(event)), event);
+});
+
 test("ignores malformed and unknown progress events", () => {
   assert.equal(parseChatStatus("{"), undefined);
   assert.equal(parseChatStatus('{"type":"status_delta","stage":"unknown","label":"Unknown"}'), undefined);

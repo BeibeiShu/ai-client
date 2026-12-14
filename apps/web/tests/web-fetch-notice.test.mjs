@@ -37,7 +37,7 @@ test("renders a compact 403 notice with collapsed public search and upload guida
   assert.doesNotMatch(markup, /Verbose HTTP error|Try a public API/);
 });
 
-test("places fetch failures inside the active assistant article before the first text delta", () => {
+function loadStreamingTurn() {
   const streamingSource = readFileSync(new URL("../src/components/chat/streaming-turn.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(streamingSource, {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
@@ -47,6 +47,7 @@ test("places fetch failures inside the active assistant article before the first
   const dependencies = {
     "./message": {
       AssistantModelBadge: ({ name }) => createElement("h2", null, name),
+      RichText: ({ text }) => createElement("p", null, text),
       Sources: () => null,
     },
     "./web-fetch-notice": component.exports,
@@ -54,19 +55,63 @@ test("places fetch failures inside the active assistant article before the first
   new Function("require", "module", "exports", outputText)(
     (name) => dependencies[name] ?? require(name), streaming, streaming.exports,
   );
-  const { createStreamingResponse, StreamingTurn } = streaming.exports;
-  const response = createStreamingResponse(null);
-  response.publish({ model_name: "Test model" });
-  const markup = renderToStaticMarkup(createElement(StreamingTurn, {
+  return streaming.exports;
+}
+
+const { createStreamingResponse, StreamingTurn } = loadStreamingTurn();
+
+function renderTurn(response, overrides = {}) {
+  return renderToStaticMarkup(createElement(StreamingTurn, {
     content: "Read this page", files: [], options: {}, response, stopping: false,
     onUpdate() {},
-    webFetchFailures: [{ url: "https://example.org/", status_code: 403, error_type: "blocked" }],
+    ...overrides,
   }));
+}
+
+test("renders only a single status line until an ordinary reply finishes", () => {
+  const response = createStreamingResponse(null);
+  const pending = renderTurn(response, { webFetchFailures: [] });
+  assert.match(pending, /<p role="status"[^>]*>Thinking…<\/p>/);
+  assert.equal(pending.match(/role="status"/g).length, 1);
+  assert.doesNotMatch(pending, /<details\b|<summary\b/);
+
+  response.append("Here is the answer.");
+  response.publish({ stageLabel: "Thinking…" });
+  const streaming = renderTurn(response);
+  assert.match(streaming, /<p role="status"[^>]*>Responding…<\/p>/);
+  assert.doesNotMatch(streaming, /<details\b|<summary\b/);
+
+  response.publish({ finished: true });
+  const complete = renderTurn(response);
+  assert.match(complete, /Here is the answer\./);
+  assert.doesNotMatch(complete, /role="status"|<details\b|<summary\b/);
+});
+
+test("places fetch failures inside the active assistant article before the first text delta", () => {
+  const response = createStreamingResponse(null);
+  response.publish({ model_name: "Test model" });
+  const markup = renderTurn(response, {
+    webFetchFailures: [
+      { url: "https://example.org/", status_code: 403, error_type: "blocked" },
+      { url: "https://example.net/", status_code: null, error_type: "timeout", reason: "The connection timed out.", suggested_next_step: "Try another source." },
+    ],
+  });
   const articles = markup.match(/<article\b[^>]*>.*?<\/article>/g);
   assert.equal(articles.length, 2);
   assert.doesNotMatch(articles[0], /HTTP 403/);
-  assert.match(articles[1], /<h2>Test model<\/h2>.*HTTP 403.*Thought process and retrieval/);
+  assert.match(articles[1], /<h2>Test model<\/h2>.*<details[^>]*>.*HTTP 403.*Thinking…/);
+  assert.match(articles[1], /<summary[^>]*>.*Direct page access is unavailable<\/summary>.*The connection timed out\. Try another source\./);
+  assert.equal(markup.match(/<details\b/g).length, 2);
+  assert.doesNotMatch(markup, /<details[^>]*\bopen(?:=|[\s>])/);
   assert.equal(markup.match(/HTTP 403/g).length, 1);
+});
+
+test("shows collapsed details when document generation is retried", () => {
+  const response = createStreamingResponse(null);
+  response.publish({ documentRetry: "The first attempt did not produce a document." });
+  const markup = renderTurn(response);
+  assert.match(markup, /<details[^>]*>.*<summary[^>]*>Document generation retried<\/summary>.*The first attempt did not produce a document\./);
+  assert.doesNotMatch(markup, /<details[^>]*\bopen(?:=|[\s>])/);
 });
 
 test("routes notices through the active card and the matching saved assistant article", () => {
@@ -74,5 +119,6 @@ test("routes notices through the active card and the matching saved assistant ar
   assert.match(page, /<StreamingTurn \{\.\.\.turn\} webFetchFailures=\{notices\?\.failures\}/);
   assert.match(page, /<article key=\{message\.id\}[^\n]*>\s*\{message\.role === "assistant" \? <AssistantModelBadge[^]*?\{!turn && message\.role === "assistant" && notices\?\.assistantId === message\.id && \(\s*<div[^\n]*><WebFetchNoticeList failures=\{notices\.failures\}/);
   assert.equal(page.match(/<WebFetchNoticeList\b/g).length, 1);
+  assert.doesNotMatch(page, /<ThoughtProcess\b/);
   assert.match(page, /failures\.some\(\(\{ url \}\) => url === event\.url\)/);
 });

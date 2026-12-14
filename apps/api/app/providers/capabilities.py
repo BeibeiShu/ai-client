@@ -28,7 +28,15 @@ _BUILTIN_CAPABILITIES = {
         context_window=1050000,
         max_output_tokens=128000,
     ),
-    "gpt-6.2-luna": ModelCapabilities(
+    "gpt-6.1-terra": ModelCapabilities(
+        vision=True,
+        tools=True,
+        reasoning=True,
+        reasoning_efforts=["low", "medium", "high"],
+        streaming=True,
+        structured_output=True,
+    ),
+    "gpt-6-luna": ModelCapabilities(
         vision=True,
         tools=True,
         reasoning=True,
@@ -42,6 +50,8 @@ _BUILTIN_CAPABILITIES = {
 
 
 def get_builtin_capabilities(model_id: str) -> ModelCapabilities:
+    if model_id.startswith("gpt-6.2-luna"):
+        model_id = "gpt-6-luna"
     for prefix in sorted(_BUILTIN_CAPABILITIES, key=len, reverse=True):
         if model_id.startswith(prefix):
             return _BUILTIN_CAPABILITIES[prefix].model_copy(deep=True)

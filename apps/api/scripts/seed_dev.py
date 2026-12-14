@@ -38,13 +38,14 @@ async def seed(session: AsyncSession, *, email: str, base_url: str) -> None:
             item if isinstance(item, str) else item.get("name") for item in deployments
         }
         await session.flush()
-        for deployment_name, display_name in (
-            ("gpt-6.2-astra", "GPT-6.2 Astra"),
+        for sort_order, (deployment_name, display_name) in enumerate((
             ("gpt-6.2-sol", "GPT-6.2 Sol"),
-            ("gpt-6.2-luna", "GPT-6.2 Luna"),
-        ):
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6-luna", "GPT-6 Luna"),
+        )):
             if deployment_name not in deployment_names:
-                deployments.append(deployment_name)
+                deployments.append({"name": deployment_name, "display_name": display_name})
             model = await session.scalar(
                 select(AIModel)
                 .where(
@@ -60,6 +61,10 @@ async def seed(session: AsyncSession, *, email: str, base_url: str) -> None:
                     capabilities={},
                 )
                 session.add(model)
+            model.display_name = display_name
+            model.sort_order = sort_order
+            if deployment_name in ("gpt-6.1-terra", "gpt-6-luna"):
+                model.is_enabled = True
             model.capabilities = {
                 **model.capabilities,
                 "vision": get_builtin_capabilities(deployment_name).vision,

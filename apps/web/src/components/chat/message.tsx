@@ -209,17 +209,6 @@ export function MessageUsage({ tokens, estimatedNok, cached, prompt = false }: {
   );
 }
 
-export function ThoughtProcess({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  return (
-    <details className="w-full rounded-lg border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-      <summary className="cursor-pointer select-none font-medium">
-        Thought process{streaming && <span className="ml-2 animate-pulse">· Updating</span>}
-      </summary>
-      <div className="pt-2"><RichText text={text} streaming={streaming} /></div>
-    </details>
-  );
-}
-
 export function Sources({ citations }: Pick<Message, "citations">) {
   if (!citations?.length) return null;
   return (

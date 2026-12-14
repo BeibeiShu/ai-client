@@ -1,3 +1,29 @@
+const modelDescriptions: Readonly<Record<string, string | undefined>> = {
+  "gpt-6.2-sol": "Fast, balanced for coding and everyday tool use.",
+  "gpt-6.2-astra": "Flagship reasoning for complex analysis and long, multi-step tasks.",
+  "gpt-6.1-terra": "Fast, cost-efficient for images, text, and tool-driven tasks.",
+  "gpt-6-luna": "Lightweight, low-cost, and high-throughput for quick answers and simple tasks.",
+};
+
+export const effortOptions = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+] as const;
+
+export function modelDescription(deploymentName: string) {
+  return Object.hasOwn(modelDescriptions, deploymentName) ? modelDescriptions[deploymentName] : undefined;
+}
+
+export function reasoningEffortLabel(
+  effort: string | null,
+  supportedEfforts?: readonly string[] | null,
+) {
+  // The chat API resolves Auto to Low when the model supports it.
+  const effectiveEffort = effort ?? (supportedEfforts?.includes("low") ? "low" : null);
+  return effortOptions.find(({ value }) => value === effectiveEffort)?.label ?? "Auto";
+}
+
 function modelChoiceKey(conversationId: string | null) {
   return `chat-model-choice:${conversationId ?? "draft"}`;
 }
@@ -30,8 +56,10 @@ export function resolveModel<T extends { id: string; deployment_name: string }>(
   chosenId: string | null,
   defaultId?: string | null,
 ): T | undefined {
-  return models.find(({ id }) => id === chosenId)
-    ?? models.find(({ id }) => id === defaultId)
+  const findModel = (id?: string | null) => models.find((model) => model.id === id)
+    ?? (id === "gpt-6.2-luna" ? models.find(({ deployment_name }) => deployment_name === "gpt-6-luna") : undefined);
+  return findModel(chosenId)
+    ?? findModel(defaultId)
     ?? models.find(({ deployment_name }) => deployment_name === "gpt-6.2-sol")
     ?? models[0];
 }

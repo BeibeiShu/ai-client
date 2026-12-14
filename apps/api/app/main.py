@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException
 
+from app import __version__
 from app.api.deps import get_current_user
 from app.api.errors import http_error, internal_error, validation_error
 from app.api.v1 import (
@@ -59,6 +60,7 @@ def create_app() -> FastAPI:
     docs_enabled = settings.enable_api_docs
     app = FastAPI(
         title="AI Client",
+        version=__version__,
         lifespan=lifespan,
         docs_url="/docs" if docs_enabled else None,
         redoc_url=None,
