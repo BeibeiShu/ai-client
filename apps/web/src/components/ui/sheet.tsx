@@ -41,10 +41,12 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  closeButtonRef,
   ...props
 }: SheetPrimitive.Popup.Props & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  closeButtonRef?: React.Ref<HTMLButtonElement>
 }) {
   return (
     <SheetPortal>
@@ -61,6 +63,7 @@ function SheetContent({
         {children}
         {showCloseButton && (
           <SheetPrimitive.Close
+            ref={closeButtonRef}
             data-slot="sheet-close"
             render={
               <Button

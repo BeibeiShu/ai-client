@@ -175,7 +175,7 @@ export function Sidebar({ activeId, select, onChange, updated, busy, unread, str
             if (event.target.value.trim() !== searchQuery) setSearch(undefined);
             setQuery(event.target.value);
           }}
-          className="h-9 min-w-0 w-full bg-transparent text-sm text-foreground outline-none" />
+          className="h-9 min-w-0 w-full bg-transparent text-base text-foreground outline-none md:text-sm" />
         {query && (
           <button type="button" aria-label="Clear search" className="shrink-0 px-1 text-lg"
             onClick={(event) => {

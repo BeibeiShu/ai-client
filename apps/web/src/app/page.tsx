@@ -197,6 +197,8 @@ function ChatShell({ user, onUserChange }: {
   const threadRequest = useRef<AbortController | null>(null);
   const desktopSearch = useRef<HTMLInputElement>(null);
   const mobileSearch = useRef<HTMLInputElement>(null);
+  const mobileSidebarClose = useRef<HTMLButtonElement>(null);
+  const focusMobileSearchOnOpen = useRef(false);
   const jumpTarget = useRef<HTMLElement>(null);
   const messageList = useRef<HTMLElement>(null);
   const chatViewport = useRef<HTMLDivElement>(null);
@@ -454,6 +456,7 @@ function ChatShell({ user, onUserChange }: {
         setDesktopSidebarOpen(true);
         requestAnimationFrame(() => desktopSearch.current?.focus());
       } else {
+        focusMobileSearchOnOpen.current = true;
         setMobileOpen(true);
       }
     }
@@ -783,11 +786,16 @@ function ChatShell({ user, onUserChange }: {
           >
             <PanelLeft />
           </Button>
-          <Sheet modal open={mobileOpen} onOpenChange={setMobileOpen}>
+          <Sheet modal open={mobileOpen} onOpenChange={(open) => {
+            focusMobileSearchOnOpen.current = false;
+            setMobileOpen(open);
+          }}>
             <SheetTrigger render={<Button variant="ghost" size="icon" className="md:hidden" />} aria-label="Open conversation sidebar">
               <PanelLeft />
             </SheetTrigger>
-            <SheetContent side="left" className="data-[side=left]:h-dvh w-72 max-w-[90vw] overflow-hidden overscroll-none border-sidebar-border bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-sidebar-foreground [&_[data-slot=sidebar-header]]:pr-10 [&_[data-slot=sheet-close]]:top-[calc(1.125rem+env(safe-area-inset-top))]" initialFocus={mobileSearch}>
+            <SheetContent side="left" className="data-[side=left]:h-dvh w-72 max-w-[90vw] overflow-hidden overscroll-none border-sidebar-border bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-sidebar-foreground [&_[data-slot=sidebar-header]]:pr-10 [&_[data-slot=sheet-close]]:top-[calc(1.125rem+env(safe-area-inset-top))]"
+              initialFocus={() => (focusMobileSearchOnOpen.current ? mobileSearch : mobileSidebarClose).current}
+              closeButtonRef={mobileSidebarClose}>
               <SheetTitle className="sr-only">Conversation sidebar</SheetTitle>
               <Sidebar {...sidebarProps} searchInput={mobileSearch} />
             </SheetContent>
