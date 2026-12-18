@@ -8,6 +8,9 @@ _BUILTIN_CAPABILITIES = {
     "gpt-6.2-": ModelCapabilities(
         vision=True, reasoning=True, reasoning_efforts=["low", "medium", "high"]
     ),
+    "gpt-6.3-astra": ModelCapabilities(
+        reasoning=True, reasoning_efforts=["low", "medium", "high"]
+    ),
     "gpt-6.2-astra": ModelCapabilities(
         vision=True,
         tools=True,

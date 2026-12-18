@@ -642,3 +642,11 @@ def test_stream_failure_diagnostics_are_redacted(build_adapter, caplog, failure,
     assert "model=gpt-6.2-astra profile=low" in caplog.text
     assert ("stage=first_upstream_event_ms" in caplog.text) == (failure == "sse")
     assert sentinel not in caplog.text
+
+
+def test_astra_63_reasoning_choices():
+    from app.providers.capabilities import get_builtin_capabilities
+
+    capabilities = get_builtin_capabilities("gpt-6.3-astra")
+    assert capabilities.reasoning
+    assert capabilities.reasoning_efforts == ["low", "medium", "high"]

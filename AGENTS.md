@@ -11,12 +11,17 @@
 - Do not change decided technology choices. Ask me before any major architecture decision.
 
 ## Orchestration & Low-TPM Policy
-- `sol` is the sole user-facing orchestrator and handles overall coordination, planning, core code edits, complex multi-file logic, and verification directly.
-- `sol` proactively delegates read-only code investigation, log summaries, test log filtering, and staged file safety checks to `luna` (`~/.codex/luna.config.toml`, `gpt-6-luna`) in parallel with independent work or in a separate phase via `codex -p luna --config 'approval_policy="never"' exec --sandbox read-only -C /home/beibei/ai-client "<English prompt>"`. `luna` must return conclusions only, in English, in at most five lines, with no code or long logs. `sol` must not reread files that luna has already checked and must retain responsibility for overall verification.
-- Split independent read-only work into focused `luna` assignments for code mapping, sanitized incident diagnosis, test design, log filtering, and final review as applicable. Start those assignments alongside independent work. Give each assignment a narrow scope and output limit. Reuse its conclusions and open only the lines needed to implement or verify a change. Run separate assignments in phases when they depend on earlier findings or would exceed the available TPM budget.
-- Before multi-turn work, `sol` reminds the user to start a fresh session to manage context size.
-- Keep `ds-pro` (`~/.codex/ds-pro.config.toml`) and `ds-flash` (`~/.codex/ds-flash.config.toml`) as future backups; do not delegate to them by default unless explicitly requested.
-- Default to the `sol` workflow and strictly limit reads and output on every turn to avoid TPM rate limits. Prefer `rg` and read only targeted line ranges (`sed -n`), never dump full files or verbose logs, and redirect test/build output to `/tmp/*.log` (e.g., `pytest -q | tail -n 5`, `npm run build >/tmp/build.log 2>&1 && echo OK || tail -n 12 /tmp/build.log`).
+When GPT-6.3 Astra is the main model, use it primarily to understand the request, plan, assign work, coordinate dependencies, and review the final result.
+
+Minimize expected total cost, including repeated context and rework. Answer trivial requests directly when delegation would cost more. Default to Luna for searches, summaries, code reading, documentation, routine implementation, small bug fixes, test writing, debugging and verification. Let Luna complete and verify each scoped task. Prefer DeepSeek V4 Pro (ds-pro) for moderately complex backend logic, multi-file changes, independent analysis and Luna blockers. Reserve Sol for difficult debugging, complex refactors or issues that cheaper workers cannot reliably handle. Route directly by difficulty, avoid mandatory retries, and pass only unresolved work and existing findings. Skip routine Sol reviews.
+
+Delegate with the smallest sufficient context and request concise deliverables. Use a single worker by default. Pair Sol and Luna only when independent work requires Sol expertise and pairing is expected to reduce total cost. Avoid redundant parallel requests. Escalate to Astra for high-impact decisions, integration, and work cheaper workers cannot complete reliably.
+
+Workers should execute their assigned scope directly and avoid recursive delegation unless explicitly requested. Use the named agents when available. Existing CLI profiles are sol, luna, and ds-pro.
+
+When using DeepSeek, use only DeepSeek V4 Pro (`ds-pro`).
+
+Keep reads and output short to limit TPM usage.
 
 ## How to work
 - Present a concise plan before new features or edits and wait for confirmation unless the user has already authorized the edits; never output long application source blocks in chat.

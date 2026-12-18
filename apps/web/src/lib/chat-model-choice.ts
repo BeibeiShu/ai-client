@@ -1,5 +1,6 @@
 const modelDescriptions: Readonly<Record<string, string | undefined>> = {
   "gpt-6.2-sol": "Fast, balanced for coding and everyday tool use.",
+  "gpt-6.3-astra": "Astra model for complex analysis and long, multi-step tasks.",
   "gpt-6.2-astra": "Flagship reasoning for complex analysis and long, multi-step tasks.",
   "gpt-6.1-terra": "Fast, cost-efficient for images, text, and tool-driven tasks.",
   "gpt-6-luna": "Lightweight, low-cost, and high-throughput for quick answers and simple tasks.",

@@ -51,6 +51,7 @@ async def smoke(deployment: str) -> int:
     # Keep a possible partial key buffered across adjacent text deltas.
     pending = ""
     usage = None
+    completed = False
     async for event in adapter.stream_chat(request):
         if isinstance(event, TextDelta):
             pending = (pending + event.delta).replace(key, "[redacted]")
@@ -63,11 +64,11 @@ async def smoke(deployment: str) -> int:
             usage = event.usage
         elif isinstance(event, MessageEnd):
             print(f"{pending}\nUsage: {usage}\nFinish reason: {event.finish_reason}")
-            return 0
+            completed = True
         elif isinstance(event, ErrorEvent):
             print(f"\nError ({event.error.code}): {event.error.message}")
             return 1
-    return 1
+    return 0 if completed else 1
 
 
 if __name__ == "__main__":
