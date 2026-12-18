@@ -45,6 +45,13 @@ Keep reads and output short to limit TPM usage.
 - On `azure-aiclient`, run `.venv/bin/pip install -q .` and `.venv/bin/alembic upgrade head` in `/opt/ai-client/apps/api`, and `NEXT_PUBLIC_API_BASE_URL=https://ai.uitrobot.com npm run build` in `/opt/ai-client/apps/web`.
 - Restart `ai-client-api` and `ai-client-web`, then verify `https://ai.uitrobot.com/api/v1/health` returns HTTP 200.
 
+### Required deployment acceptance checks
+- Default to Luna for routine deployment and verification. Astra reviews the evidence and makes the final release assessment. Apply the same checks regardless of who deploys.
+- Before deployment, review the release diff for code, schema, configuration, seed data and existing database records. List each affected feature and its expected behavior. Identify any production data updates needed separately from schema migrations. Never assume development seeds update production or run development seeds against production.
+- After deployment, verify each affected feature against the live application. Compare local and production model lists through the application, including enabled models, exact order, capabilities and reasoning effort choices. Check for duplicate sort values and reconcile discrepancies against the intended release.
+- In a browser, verify the production model selector and exercise each changed user-facing workflow. Record observed results. A successful build or HTTP 200 alone cannot establish feature correctness.
+- Report each check as passed, failed or unverified with concise evidence. Explain any blocked checks. Recheck after fixes. Declare deployment complete only after all required checks pass and Astra reviews the results.
+
 ## Strict Anti-Rate-Limit Execution Rules
 - Batch shell commands with `&&` or `;` into ONE tool call whenever possible instead of calling tools step-by-step.
 - Never run full `pytest`, `npm run build`, or multi-file `rg`/`sed` inside the same turn as code edits—split into "edit turn" and "verify turn".
