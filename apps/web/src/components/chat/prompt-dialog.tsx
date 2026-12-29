@@ -1,7 +1,7 @@
 "use client";
 
 import { Dialog } from "@base-ui/react/dialog";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 
@@ -14,6 +14,7 @@ export function PromptDialog({ title, prompt, globalPrompt, themePreference, onS
   onClose: () => void;
 }) {
   const fieldId = useId();
+  const popupRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -38,7 +39,8 @@ export function PromptDialog({ title, prompt, globalPrompt, themePreference, onS
     <Dialog.Root open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs" />
-        <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border bg-popover p-5 text-popover-foreground shadow-xl">
+        <Dialog.Popup ref={popupRef} initialFocus={popupRef}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border bg-popover p-5 text-popover-foreground shadow-xl">
           <Dialog.Title className="text-base font-semibold">{title}</Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-muted-foreground">
             {conversation
@@ -60,7 +62,7 @@ export function PromptDialog({ title, prompt, globalPrompt, themePreference, onS
                 placeholder={conversation && !custom ? globalPrompt || undefined : undefined}
                 disabled={saving}
                 onChange={(event) => setDraft(event.target.value)}
-                className="block max-h-[45dvh] w-full resize-y rounded-lg border bg-background px-3 py-2 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+                className="block max-h-[45dvh] w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring any-pointer-coarse:text-base"
               />
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

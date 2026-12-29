@@ -47,7 +47,7 @@ export function ThemePreference({ theme, saving, error, onChange }: {
     <>
       <label className="flex items-center justify-between gap-3 text-sm font-medium">
         Theme
-        <select className="rounded-md border bg-background px-2 py-1 text-foreground"
+        <select className="rounded-md border bg-background px-2 py-1 text-sm text-foreground any-pointer-coarse:text-base"
           value={theme} disabled={saving} onChange={(event) => {
             const value = event.target.value;
             if (isTheme(value)) onChange(value);
