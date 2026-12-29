@@ -60,7 +60,7 @@ export function PromptDialog({ title, prompt, globalPrompt, themePreference, onS
                 placeholder={conversation && !custom ? globalPrompt || undefined : undefined}
                 disabled={saving}
                 onChange={(event) => setDraft(event.target.value)}
-                className="block max-h-[45dvh] w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="block max-h-[45dvh] w-full resize-y rounded-lg border bg-background px-3 py-2 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
               />
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

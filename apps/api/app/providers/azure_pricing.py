@@ -4,31 +4,85 @@ from app.core.config import ContextTokenPrices, Settings, TokenPrice
 
 
 def _prices(
-    short: tuple[str, str | None, str], long: tuple[str, str | None, str],
+    short: tuple[str, str, str, str, str],
+    long: tuple[str, str, str, str, str],
 ) -> ContextTokenPrices:
+    fields = ("input", "cached_input", "output", "cache_write_30min", "cache_write_12hr")
     return ContextTokenPrices.model_validate({
-        "short": dict(zip(("input", "cached_input", "output"), short, strict=True)),
-        "long": dict(zip(("input", "cached_input", "output"), long, strict=True)),
+        "short": dict(zip(fields, short, strict=True)),
+        "long": dict(zip(fields, long, strict=True)),
     })
 
 
-# USD per million tokens at the reference Standard deployment rates.
-_TERRA_RATES = ("1.00", None, "5.00")
-_LUNA_RATES = ("0.10", None, "0.50")
-_SHARED_REFERENCE_PRICES = {
-    "gpt-6.1-terra": _prices(_TERRA_RATES, _TERRA_RATES),
-    "gpt-6-luna": _prices(_LUNA_RATES, _LUNA_RATES),
-}
+# USD per million tokens at the reference deployment rates.
 _REFERENCE_PRICES = {
     "global": {
-        **_SHARED_REFERENCE_PRICES,
-        "gpt-6.2-sol": _prices(("2.00", "0.10", "10.00"), ("4.00", "0.20", "15.00")),
-        "gpt-6.2-astra": _prices(("8.00", "0.40", "40.00"), ("16.00", "0.80", "60.00")),
+        "gpt-6.1-terra": _prices(
+            ("1.00", "0.05", "5.00", "1.25", "2.50"),
+            ("2.00", "0.10", "7.50", "2.50", "5.00"),
+        ),
+        "gpt-6-luna": _prices(
+            ("0.10", "0.01", "0.50", "0.125", "0.25"),
+            ("0.20", "0.02", "0.75", "0.25", "0.50"),
+        ),
+        "gpt-6.1-sol": _prices(
+            ("2.00", "0.10", "10.00", "2.50", "5.00"),
+            ("4.00", "0.20", "15.00", "5.00", "10.00"),
+        ),
+        "gpt-6.2-sol": _prices(
+            ("2.00", "0.10", "10.00", "2.50", "5.00"),
+            ("4.00", "0.20", "15.00", "5.00", "10.00"),
+        ),
+        "gpt-6-sol": _prices(
+            ("2.00", "0.20", "10.00", "2.50", "5.00"),
+            ("4.00", "0.40", "15.00", "5.00", "10.00"),
+        ),
+        "gpt-6-astra": _prices(
+            ("10.00", "1.00", "50.00", "12.50", "25.00"),
+            ("20.00", "2.00", "75.00", "25.00", "50.00"),
+        ),
+        "gpt-6.2-astra": _prices(
+            ("8.00", "0.40", "40.00", "10.00", "20.00"),
+            ("16.00", "0.80", "60.00", "20.00", "40.00"),
+        ),
+        "gpt-6.3-astra": _prices(
+            ("8.00", "0.40", "40.00", "10.00", "20.00"),
+            ("16.00", "0.80", "60.00", "20.00", "40.00"),
+        ),
     },
     "data_zone": {
-        **_SHARED_REFERENCE_PRICES,
-        "gpt-6.2-sol": _prices(("2.20", "0.11", "11.00"), ("4.40", "0.22", "16.50")),
-        "gpt-6.2-astra": _prices(("8.80", "0.44", "44.00"), ("17.60", "0.88", "66.00")),
+        "gpt-6.1-terra": _prices(
+            ("1.20", "0.06", "6.00", "1.50", "3.00"),
+            ("2.40", "0.12", "9.00", "3.00", "6.00"),
+        ),
+        "gpt-6-luna": _prices(
+            ("0.12", "0.012", "0.60", "0.150", "0.30"),
+            ("0.24", "0.024", "0.90", "0.30", "0.60"),
+        ),
+        "gpt-6.1-sol": _prices(
+            ("2.40", "0.12", "12.00", "3.00", "6.00"),
+            ("4.80", "0.24", "18.00", "6.00", "12.00"),
+        ),
+        "gpt-6.2-sol": _prices(
+            ("2.40", "0.12", "12.00", "3.00", "6.00"),
+            ("4.80", "0.24", "18.00", "6.00", "12.00"),
+        ),
+        "gpt-6-sol": _prices(
+            ("2.40", "0.24", "12.00", "3.00", "6.00"),
+            ("4.80", "0.48", "18.00", "6.00", "12.00"),
+        ),
+        "gpt-6-astra": _prices(
+            ("12.00", "1.20", "60.00", "15.00", "30.00"),
+            ("24.00", "2.40", "90.00", "30.00", "60.00"),
+        ),
+        "gpt-6.2-astra": _prices(
+            ("9.60", "0.48", "48.00", "12.00", "24.00"),
+            ("19.20", "0.96", "72.00", "24.00", "48.00"),
+        ),
+        "gpt-6.3-astra": _prices(
+            ("9.60", "0.48", "48.00", "12.00", "24.00"),
+            ("19.20", "0.96", "72.00", "24.00", "48.00"),
+        ),
     },
 }
 
@@ -49,11 +103,24 @@ def azure_token_price(settings: Settings, deployment: str, long_context: bool) -
 
 def estimate_azure_chat_cost(
     settings: Settings, deployment: str, input_tokens: int, output_tokens: int, cached_tokens: int,
+    cache_write_30min_tokens: int = 0, cache_write_12hr_tokens: int = 0,
 ) -> Decimal | None:
     rate = azure_token_price(settings, deployment, input_tokens > settings.azure_long_context_threshold)
     if rate is None:
         return None
-    cached = min(cached_tokens, input_tokens)
+    total_input = max(0, input_tokens)
+    cached = min(max(0, cached_tokens), total_input)
+    remaining = total_input - cached
+    cache_write_30min = min(max(0, cache_write_30min_tokens), remaining)
+    remaining -= cache_write_30min
+    cache_write_12hr = min(max(0, cache_write_12hr_tokens), remaining)
     cached_rate = rate.cached_input if rate.cached_input is not None else rate.input
-    usd = ((input_tokens - cached) * rate.input + cached * cached_rate + output_tokens * rate.output) / 1_000_000
+    write_30min_rate = rate.cache_write_30min if rate.cache_write_30min is not None else rate.input
+    write_12hr_rate = rate.cache_write_12hr if rate.cache_write_12hr is not None else rate.input
+    uncached = total_input - cached - cache_write_30min - cache_write_12hr
+    usd = (
+        uncached * rate.input + cached * cached_rate
+        + cache_write_30min * write_30min_rate + cache_write_12hr * write_12hr_rate
+        + max(0, output_tokens) * rate.output
+    ) / 1_000_000
     return usd * settings.usd_to_nok

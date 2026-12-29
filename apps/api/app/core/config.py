@@ -11,6 +11,8 @@ class TokenPrice(BaseModel):
     input: Decimal = Field(ge=0)
     output: Decimal = Field(ge=0)
     cached_input: Decimal | None = Field(default=None, ge=0)
+    cache_write_30min: Decimal | None = Field(default=None, ge=0)
+    cache_write_12hr: Decimal | None = Field(default=None, ge=0)
 
 
 class ContextTokenPrices(BaseModel):

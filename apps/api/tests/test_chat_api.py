@@ -355,6 +355,26 @@ def test_message_cost_for_new_and_historical_usage(priced_chat_setup, migrated_d
         assert messages[-1]["estimated_nok"] == 0.00295
 
 
+def test_existing_conversation_usage_resolves_dated_gpt_63_deployment(chat_setup, migrated_database, monkeypatch):
+    client, model_id, _ = chat_setup
+    conversation = create(client)
+    frames(post_chat(client, conversation))
+    settings = app.state.settings
+    monkeypatch.setattr(settings, "azure_token_prices_usd_per_million", {})
+    with Session(migrated_database) as session:
+        model = session.get(AIModel, model_id)
+        session.get(Provider, model.provider_id).type = "azure_foundry"
+        model.deployment_name = "gpt-6.3-astra-2026-12-29"
+        usage = session.scalar(select(UsageLog))
+        usage.cost_estimate = None
+        usage.input_cost_estimate = None
+        session.commit()
+
+    messages = client.get(f"{CONVERSATIONS}/{conversation}").json()["messages"]
+    assert messages[-1]["total_tokens"] == 1
+    assert messages[-1]["estimated_nok"] == 0.0003936
+
+
 @pytest.mark.parametrize("failure", ["provider", "exception", "unknown_adapter", "missing_credential"])
 def test_chat_errors(chat_setup, migrated_database, monkeypatch, failure):
     client, _, _ = chat_setup

@@ -137,7 +137,7 @@ def test_azure_standard_prices_apply_by_model_and_request_context(client, migrat
     defaults = Settings(database_url="", _env_file=None)
     assert defaults.azure_token_billing_scope == "global"
     assert defaults.usd_to_nok == Decimal("9.84")
-    for scope, expected in ((defaults.azure_token_billing_scope, "80.1371568"), ("data_zone", "88.15087248")):
+    for scope, expected in ((defaults.azure_token_billing_scope, "80.1371568"), ("data_zone", "96.16458816")):
         monkeypatch.setattr(settings, "azure_token_billing_scope", scope)
         result = client.get("/api/v1/auth/me/usage")
         assert result.status_code == 200
@@ -146,10 +146,43 @@ def test_azure_standard_prices_apply_by_model_and_request_context(client, migrat
         assert Decimal(usage["estimated_nok"]) == Decimal(expected)
 
 
+@pytest.mark.parametrize(("scope", "expected_cost"), [
+    ("global", Decimal("0.592")),
+    ("data_zone", Decimal("0.7104")),
+])
+def test_gpt_63_dated_deployment_is_priced_in_account_reports(
+    client, migrated_database, monkeypatch, scope, expected_cost,
+):
+    from app.main import app
+
+    settings = app.state.settings
+    monkeypatch.setattr(settings, "azure_token_prices_usd_per_million", {})
+    monkeypatch.setattr(settings, "azure_token_billing_scope", scope)
+    monkeypatch.setattr(settings, "usd_to_nok", Decimal(1))
+    owner = UUID(client.get("/api/v1/auth/me").json()["id"])
+    with Session(migrated_database) as session:
+        provider = Provider(user_id=owner, type="azure_foundry", name="Azure", base_url="", credential_ref="")
+        session.add(provider)
+        session.flush()
+        model = AIModel(
+            provider_id=provider.id, display_name="GPT-6.3 Astra", deployment_name="gpt-6.3-astra-2026-12-29",
+        )
+        session.add(model)
+        session.flush()
+        session.add(UsageLog(
+            user_id=owner, model_id=model.id, input_tokens=100_000, output_tokens=10_000, cached_tokens=80_000,
+        ))
+        session.commit()
+
+    usage = client.get("/api/v1/auth/me/usage").json()
+    assert (usage["total_tokens"], usage["unpriced_tokens"]) == (110_000, 0)
+    assert Decimal(usage["estimated_nok"]) == expected_cost
+
+
 @pytest.mark.parametrize(("deployment", "input_nok", "output_nok"), [
-    ("gpt-6.1-terra", "1.968", "4.92"),
-    ("gpt-6-luna", "0.1968", "0.492"),
-    ("gpt-6.2-luna", "0.1968", "0.492"),
+    ("gpt-6.1-terra", "1.7343", "4.92"),
+    ("gpt-6-luna", "0.17466", "0.492"),
+    ("gpt-6.2-luna", "0.17466", "0.492"),
 ])
 def test_terra_and_luna_usage_prices(client, migrated_database, monkeypatch, deployment, input_nok, output_nok):
     from app.main import app
