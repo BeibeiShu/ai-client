@@ -125,15 +125,75 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const conversationPath = (id: string) => `/api/v1/conversations/${encodeURIComponent(id)}`;
 
+export type ArchiveEntry = { path: string; size_bytes: number; selected: boolean };
+export type ArchiveManifest = { kind: "archive"; entries: ArchiveEntry[]; ignored_count: number; selected_paths: string[] };
 export type FilePreview =
   | { kind: "pdf"; pages: number; image: string }
   | { kind: "table"; rows: string[][]; truncated: boolean }
   | { kind: "html"; text: string; source: string; truncated: boolean }
   | { kind: "text" | "markdown" | "mermaid" | "svg"; text: string };
 
+function uploadWithProgress(file: File, signal: AbortSignal, onProgress: (progress: number) => void) {
+  return new Promise<FileMetadata>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const body = new FormData();
+    body.append("file", file);
+    xhr.open("POST", `${getApiBaseUrl()}/api/v1/files`);
+    xhr.withCredentials = true;
+    if (activeAccountId) xhr.setRequestHeader("X-Account-ID", activeAccountId);
+    const abort = () => xhr.abort();
+    const cleanup = () => signal.removeEventListener("abort", abort);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.min(99, Math.round(event.loaded / event.total * 100)));
+    };
+    xhr.onload = () => {
+      cleanup();
+      let payload: unknown;
+      try { payload = JSON.parse(xhr.responseText); } catch { payload = null; }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(100);
+        resolve(payload as FileMetadata);
+        return;
+      }
+      const error = (payload as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+      if (xhr.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+      if (error?.code === "active_account_changed" && typeof window !== "undefined") window.location.reload();
+      reject(new ApiError(
+        typeof error?.code === "string" ? error.code : "request_failed",
+        typeof error?.message === "string" ? error.message : `Request failed (${xhr.status}).`,
+        xhr.status,
+      ));
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new ApiError("network_error", "Upload failed. Check your connection and try again.", 0));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException("The upload was aborted.", "AbortError"));
+    };
+    if (signal.aborted) {
+      reject(new DOMException("The upload was aborted.", "AbortError"));
+      return;
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    xhr.send(body);
+  });
+}
+
 export const api = {
   previewFile: (id: string, page: number, signal: AbortSignal) =>
     request<FilePreview>(`/api/v1/files/${encodeURIComponent(id)}/preview?page=${page}`, { signal, cache: "no-store" }),
+  previewArchive: (id: string, signal: AbortSignal) =>
+    request<ArchiveManifest>(`/api/v1/files/${encodeURIComponent(id)}/preview`, { signal, cache: "no-store" }),
+  previewArchivePath: (id: string, path: string, signal: AbortSignal) =>
+    request<{ kind: "text"; path: string; text: string; truncated: boolean }>(
+      `/api/v1/files/${encodeURIComponent(id)}/preview?${new URLSearchParams({ path })}`, { signal, cache: "no-store" },
+    ),
+  selectArchivePaths: (id: string, paths: string[]) =>
+    request<ArchiveManifest>(`/api/v1/files/${encodeURIComponent(id)}/selection`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paths }),
+    }),
   me: (signal: AbortSignal) => request<User>("/api/v1/auth/me", { signal, cache: "no-store" }),
   updateAccount: (body: AccountUpdate) => request<User>("/api/v1/auth/me", {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -180,6 +240,7 @@ export const api = {
     body.append("file", file);
     return request<FileMetadata>("/api/v1/files", { method: "POST", body, signal });
   },
+  uploadWithProgress,
   models: (signal: AbortSignal) =>
     request<Response<paths["/api/v1/models"]["get"]>>("/api/v1/models", { signal }),
   conversations: (query: NonNullable<ConversationList["parameters"]["query"]>, signal: AbortSignal) => {

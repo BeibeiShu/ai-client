@@ -1,13 +1,22 @@
 "use client";
 
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
-import { ArrowUp, FileText, LoaderCircle, Plus, Square, X } from "lucide-react";
+import { ArrowUp, FileArchive, FileText, LoaderCircle, Plus, Square, X } from "lucide-react";
 
+import { ArchivePicker } from "./archive-picker";
 import { RagBadge } from "./message";
 import { Button } from "@/components/ui/button";
-import { api, fileUrl, type FileMetadata } from "@/lib/api/client";
+import { api, fileUrl, type ArchiveManifest, type FileMetadata } from "@/lib/api/client";
 
-type Upload = { id: number; name: string; file?: FileMetadata; error?: string };
+type Upload = {
+  id: number; name: string; file?: FileMetadata; error?: string; progress?: number;
+  archive?: ArchiveManifest; archiveLoading?: boolean; selectionSaving?: boolean; selectionError?: string;
+  activePath?: string; preview?: { text: string; truncated: boolean }; previewLoading?: boolean; previewError?: string;
+};
+
+function isZipName(name: string) { return name.toLowerCase().endsWith(".zip"); }
+function isZip(file: File) { return file.type === "application/zip" || isZipName(file.name); }
+function errorMessage(error: unknown) { return error instanceof Error ? error.message : "The request failed."; }
 type Props = {
   dropTarget: RefObject<HTMLElement | null>;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -26,17 +35,23 @@ export function Composer({ dropTarget, textareaRef, model, ready, busy, stopping
   const [draggingFiles, setDraggingFiles] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const requests = useRef(new Map<number, AbortController>());
+  const previews = useRef(new Map<number, AbortController>());
+  const selectionVersions = useRef(new Map<number, number>());
   const sequence = useRef(0);
   const canAttach = !!model && !busy;
   const imagesUnsupported = !model?.capabilities.vision && uploads.some(({ file }) => file?.kind === "image");
   const canSend = ready && !busy && !!model && (draft.trim().length > 0 || uploads.length > 0)
-    && !imagesUnsupported && uploads.every(({ file }) => !!file);
+    && !imagesUnsupported && uploads.every(({ file, archive, archiveLoading, selectionSaving, selectionError, error }) =>
+      !!file && !error && (file.kind !== "archive" || (!!archive && !archiveLoading && !selectionSaving && !selectionError)));
 
   useEffect(() => {
     const activeRequests = requests.current;
+    const activePreviews = previews.current;
     return () => {
       activeRequests.forEach((controller) => controller.abort());
       activeRequests.clear();
+      activePreviews.forEach((controller) => controller.abort());
+      activePreviews.clear();
     };
   }, []);
 
@@ -48,17 +63,74 @@ export function Composer({ dropTarget, textareaRef, model, ready, busy, stopping
       const id = sequence.current++;
       const controller = new AbortController();
       requests.current.set(id, controller);
-      setUploads((previous) => [...previous, { id, name: file.name }]);
-      api.upload(file, controller.signal).then((uploaded) => {
+      const isArchive = isZip(file);
+      setUploads((previous) => [...previous, { id, name: file.name, progress: 0, archiveLoading: isArchive }]);
+      void api.uploadWithProgress(file, controller.signal, (progress) => {
+        setUploads((previous) => previous.map((item) => item.id === id ? { ...item, progress } : item));
+      }).then(async (uploaded) => {
         if (controller.signal.aborted) return;
         setUploads((previous) => previous.map((item) => item.id === id ? { ...item, file: uploaded } : item));
+        if (!isArchive) return;
+        try {
+          const manifest = await api.previewArchive(uploaded.id, controller.signal);
+          if (!controller.signal.aborted) setUploads((previous) => previous.map((item) => item.id === id
+            ? { ...item, archive: manifest, archiveLoading: false }
+            : item));
+        } catch (error: unknown) {
+          if (!controller.signal.aborted) setUploads((previous) => previous.map((item) => item.id === id
+            ? { ...item, archiveLoading: false, error: errorMessage(error) }
+            : item));
+        }
       }).catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setUploads((previous) => previous.map((item) => item.id === id
-          ? { ...item, error: error instanceof Error ? error.message : "Upload failed." }
+          ? { ...item, archiveLoading: false, error: errorMessage(error) }
           : item));
       }).finally(() => requests.current.delete(id));
     }
+  }
+
+  function changeArchiveSelection(id: number, paths: string[]) {
+    const item = uploads.find((upload) => upload.id === id);
+    if (!item?.file || !item.archive) return;
+    const previousPaths = item.archive.selected_paths;
+    const version = (selectionVersions.current.get(id) ?? 0) + 1;
+    selectionVersions.current.set(id, version);
+    setUploads((previous) => previous.map((upload) => upload.id === id && upload.archive
+      ? { ...upload, archive: { ...upload.archive, selected_paths: paths }, selectionSaving: true, selectionError: "" }
+      : upload));
+    void api.selectArchivePaths(item.file.id, paths).then((manifest) => {
+      if (selectionVersions.current.get(id) !== version) return;
+      setUploads((previous) => previous.map((upload) => upload.id === id
+        ? { ...upload, archive: manifest, selectionSaving: false, selectionError: "" }
+        : upload));
+    }).catch((error: unknown) => {
+      if (selectionVersions.current.get(id) !== version) return;
+      setUploads((previous) => previous.map((upload) => upload.id === id
+        ? { ...upload, archive: upload.archive ? { ...upload.archive, selected_paths: previousPaths } : upload.archive,
+          selectionSaving: false, selectionError: errorMessage(error) }
+        : upload));
+    });
+  }
+
+  function previewArchivePath(id: number, fileId: string, path: string) {
+    previews.current.get(id)?.abort();
+    const controller = new AbortController();
+    previews.current.set(id, controller);
+    setUploads((previous) => previous.map((item) => item.id === id
+      ? { ...item, activePath: path, preview: undefined, previewLoading: true, previewError: "" }
+      : item));
+    void api.previewArchivePath(fileId, path, controller.signal).then((preview) => {
+      if (controller.signal.aborted) return;
+      setUploads((previous) => previous.map((item) => item.id === id
+        ? { ...item, preview: { text: preview.text, truncated: preview.truncated }, previewLoading: false }
+        : item));
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      setUploads((previous) => previous.map((item) => item.id === id
+        ? { ...item, previewLoading: false, previewError: errorMessage(error) }
+        : item));
+    });
   }
 
   const addDroppedFiles = useEffectEvent((files: FileList) => addFiles(Array.from(files)));
@@ -108,24 +180,37 @@ export function Composer({ dropTarget, textareaRef, model, ready, busy, stopping
           setWarning("");
         }
       }}>
-      {!!uploads.length && <ul className="flex max-h-32 flex-wrap gap-2 overflow-auto px-1 pb-2">
-        {uploads.map(({ id, name, file, error }) => (
-          <li key={id} className="max-w-full rounded-lg border bg-muted/40 px-2 text-sm">
+      {!!uploads.length && <ul className={`flex flex-wrap gap-2 overflow-auto px-1 pb-2 ${uploads.some(({ name, file }) => isZipName(name) || file?.kind === "archive") ? "max-h-[55vh]" : "max-h-32"}`}>
+        {uploads.map(({ id, name, file, error, progress, archive, archiveLoading, selectionSaving, selectionError, activePath, preview, previewLoading, previewError }) => (
+          <li key={id} className={`${isZipName(name) || file?.kind === "archive" ? "w-full" : "max-w-full"} rounded-lg border bg-muted/40 px-2 py-1 text-sm`}>
             <div className="flex max-w-full items-center gap-2">
-              {!file && !error && <LoaderCircle aria-label="Uploading" className="size-4 shrink-0 animate-spin" />}
+              {(!file || archiveLoading) && !error && <LoaderCircle aria-label={file ? "Parsing archive" : "Uploading"} className="size-4 shrink-0 animate-spin" />}
               {file?.kind === "image" && (
                 // eslint-disable-next-line @next/next/no-img-element -- API uploads use a runtime origin.
                 <img src={fileUrl(file.id)} alt="" className="size-8 shrink-0 rounded object-cover" />
               )}
               {file?.kind === "document" && <FileText className="size-4 shrink-0" />}
-              <span className="max-w-48 truncate" title={name}>{name}</span>
+              {(isZipName(name) || file?.kind === "archive") && <FileArchive className="size-4 shrink-0 text-amber-700 dark:text-amber-400" />}
+              <span className="min-w-0 max-w-48 truncate" title={name}>{name}</span>
               {file && <RagBadge {...file} />}
+              {!file && !error && <span role="status" className="shrink-0 text-xs text-muted-foreground">Uploading {progress ?? 0}%</span>}
+              {file && archiveLoading && <span role="status" className="shrink-0 text-xs text-muted-foreground">Reading ZIP contents…</span>}
+              {archive && <span className="shrink-0 text-xs text-muted-foreground">{archive.entries.length} files</span>}
+              {selectionSaving && <span role="status" className="shrink-0 text-xs text-muted-foreground">Saving selection…</span>}
               <Button type="button" size="icon" variant="ghost" aria-label={`Remove ${name}`} onClick={() => {
                 requests.current.get(id)?.abort();
+                previews.current.get(id)?.abort();
+                selectionVersions.current.set(id, (selectionVersions.current.get(id) ?? 0) + 1);
                 setUploads((previous) => previous.filter((item) => item.id !== id));
               }}><X /></Button>
             </div>
+            {!file && !error && <div role="progressbar" aria-label={`Uploading ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ?? 0}
+              className="mt-1 h-1 overflow-hidden rounded bg-muted"><div className="h-full bg-primary transition-[width]" style={{ width: `${progress ?? 0}%` }} /></div>}
             {error && <p role="alert" className="max-w-64 pb-2 text-xs text-destructive">{error}</p>}
+            {selectionError && <p role="alert" className="pb-1 text-xs text-destructive">Selection could not be saved: {selectionError}</p>}
+            {archive && file && <ArchivePicker manifest={archive} onSelection={(paths) => changeArchiveSelection(id, paths)}
+              onPreview={(path) => previewArchivePath(id, file.id, path)} activePath={activePath} preview={preview}
+              previewLoading={!!previewLoading} previewError={previewError} disabled={busy || !!selectionSaving} />}
           </li>
         ))}
       </ul>}
@@ -135,8 +220,8 @@ export function Composer({ dropTarget, textareaRef, model, ready, busy, stopping
       <div className="flex items-end gap-1">
         <input ref={input} type="file" hidden multiple
           accept={model?.capabilities.vision
-            ? "text/*,.json,.yaml,.yml,.toml,.pdf,.docx,.xlsx,.pptx,.tsv,.mermaid,.mmd,image/png,image/jpeg,image/webp,image/gif"
-            : "text/*,.json,.yaml,.yml,.toml,.pdf,.docx,.xlsx,.pptx,.tsv,.mermaid,.mmd"}
+            ? "text/*,.json,.yaml,.yml,.toml,.pdf,.docx,.xlsx,.pptx,.tsv,.mermaid,.mmd,.zip,image/png,image/jpeg,image/webp,image/gif"
+            : "text/*,.json,.yaml,.yml,.toml,.pdf,.docx,.xlsx,.pptx,.tsv,.mermaid,.mmd,.zip"}
           onChange={(event) => {
             addFiles(Array.from(event.target.files ?? []));
             event.target.value = "";

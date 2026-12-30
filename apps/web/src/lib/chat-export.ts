@@ -55,8 +55,8 @@ export function downloadMarkdown(
     if (message.role === "assistant" && message.citations?.length) {
       sections.push("#### Sources", message.citations.map((citation) => {
         if ("url" in citation) return `- ${plainMarkdown(citation.title)} — ${plainMarkdown(citation.url)}`;
-        const { filename, page_number, snippet } = citation;
-        return `- ${plainMarkdown(filename)}${page_number == null ? "" : ` (p. ${page_number})`} — ${excerpt(snippet, 250)}`;
+        const { filename, page_number, path, snippet } = citation;
+        return `- ${plainMarkdown(filename)}${path ? ` · ${plainMarkdown(path)}` : ""}${page_number == null ? "" : ` (p. ${page_number})`} — ${excerpt(snippet, 250)}`;
       }).join("\n"));
     }
   }

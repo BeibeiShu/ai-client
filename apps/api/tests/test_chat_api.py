@@ -16,6 +16,7 @@ from pptx import Presentation
 from providers.fake_adapter import FakeAdapter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from test_archive_files import make_archive
 from test_files_api import PNG, upload
 
 from app.core.config import ContextTokenPrices, TokenPrice
@@ -776,6 +777,102 @@ def test_rag_chunks_and_citations_follow_branch(chat_setup, file_storage, embedd
     fork = frames(post_chat(client, conversation, "Start over", parent_message_id=None))
     assert fork[-1][1]["citations"] is None
     assert len(embedding_http) == 3
+
+
+def test_archive_chat_prioritizes_selected_paths_and_cites_paths(chat_setup, file_storage):
+    client, _, requests = chat_setup
+    archive = make_archive([
+        ("src/core.py", b"def answer():\n    return 'core implementation'\n"),
+        ("docs/guide.md", b"Unrelated guide-only material."),
+    ])
+    uploaded = upload(client, "repository.zip", archive, "application/zip")
+    assert uploaded.status_code == 201
+    file_id = uploaded.json()["id"]
+
+    conversation = create(client)
+    events = frames(post_chat(
+        client, conversation, "Explain `src/core.py`", file_ids=[file_id],
+    ))
+    done = events[-1][1]
+    assert events[-1][0] == "done"
+    assert [citation["path"] for citation in done["citations"]] == ["src/core.py"]
+    prompt = requests[-1].messages[0].content[0].text
+    assert "repository.zip / src/core.py" in prompt
+    assert "core implementation" in prompt
+    assert "guide-only material" not in prompt
+
+    selection = client.put(f"/api/v1/files/{file_id}/selection", json={"paths": ["docs/guide.md"]})
+    assert selection.status_code == 200
+    events = frames(post_chat(client, conversation, "Explain `src/core.py`"))
+    assert events[-1][0] == "done"
+    assert not events[-1][1]["citations"]
+    prompt = requests[-1].messages[0].content[0].text
+    assert "repository.zip / src/core.py" not in prompt
+    assert "core implementation" not in prompt
+
+
+def test_archive_chat_bounds_excerpt_count_and_context(chat_setup, file_storage):
+    client, _, requests = chat_setup
+    archive = make_archive([
+        (f"src/module_{index}.py", f"needle-{index} " + "x" * 1_800)
+        for index in range(8)
+    ])
+    uploaded = upload(client, "large-repository.zip", archive, "application/zip")
+    assert uploaded.status_code == 201
+    conversation = create(client)
+    events = frames(post_chat(
+        client, conversation, "Summarize the selected repository files containing needle.",
+        file_ids=[uploaded.json()["id"]],
+    ))
+    assert events[-1][0] == "done"
+    citations = events[-1][1]["citations"]
+    assert 1 <= len(citations) <= 6
+    assert all(citation["path"].startswith("src/module_") for citation in citations)
+    assert all(len(citation["snippet"]) <= 240 for citation in citations)
+    system_prompt = requests[-1].messages[0].content[0].text
+    start = system_prompt.find("[Source: large-repository.zip /")
+    assert start >= 0
+    archive_context = system_prompt[start:]
+    assert len(archive_context) <= 8_000
+    assert archive_context.count("[Source: large-repository.zip /") == len(citations)
+
+
+def test_archive_chat_searches_beyond_the_initial_files(chat_setup, file_storage):
+    client, _, requests = chat_setup
+    entries = [(f"src/module_{index:03}.py", b"placeholder") for index in range(130)]
+    entries.append(("src/z.py", b"def sentinelword():\n    return 'relevant contents'\n"))
+    uploaded = upload(client, "repository.zip", make_archive(entries), "application/zip")
+    assert uploaded.status_code == 201
+    events = frames(post_chat(
+        client, create(client), "Explain sentinelword", file_ids=[uploaded.json()["id"]],
+    ))
+    assert events[-1][0] == "done"
+    assert events[-1][1]["citations"][0]["path"] == "src/z.py"
+    assert "relevant contents" in requests[-1].messages[0].content[0].text
+
+
+def test_archive_chat_embeds_only_selected_excerpts(chat_setup, file_storage, embedding_http):
+    client, _, requests = chat_setup
+    body = make_archive([
+        ("src/visible.py", "selected archive content"),
+        ("src/excluded.py", "excluded archive content"),
+        (".env", "ignored archive content"),
+    ])
+    uploaded = upload(client, "repository.zip", body, "application/zip")
+    assert uploaded.status_code == 201
+    assert not embedding_http
+    file_id = uploaded.json()["id"]
+    selection = client.put(f"/api/v1/files/{file_id}/selection", json={"paths": ["src/visible.py"]})
+    assert selection.status_code == 200
+
+    query = "Summarize the repository."
+    events = frames(post_chat(client, create(client), query, file_ids=[file_id]))
+    assert events[-1][0] == "done"
+    assert embedding_http == [[query, "selected archive content"]]
+    prompt = requests[-1].messages[0].content[0].text
+    assert "selected archive content" in prompt
+    assert "excluded archive content" not in prompt
+    assert "ignored archive content" not in prompt
 
 
 def test_embedding_failure_keeps_upload_and_direct_context(chat_setup, file_storage, embedding_http):

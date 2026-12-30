@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     storage_dir: Path = Path("./data/uploads")
     generated_file_retention_days: int = Field(default=30, ge=1)
     generated_file_max_bytes: int = Field(default=20 * 1024**2, ge=1024, le=20 * 1024**2)
+    zip_max_upload_bytes: int = Field(default=50 * 1024**2, gt=0, le=50 * 1024**2)
+    zip_max_uncompressed_bytes: int = Field(default=200 * 1024**2, gt=0, le=200 * 1024**2)
+    zip_max_entries: int = Field(default=2000, gt=0, le=2000)
+    zip_max_member_bytes: int = Field(default=2 * 1024**2, gt=0, le=2 * 1024**2)
     azure_foundry_base_url: str | None = None
     azure_foundry_embedding_deployment: str | None = None
     azure_token_billing_scope: Literal["global", "data_zone"] = "global"

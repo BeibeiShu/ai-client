@@ -63,6 +63,7 @@ from app.providers.types import (
     Usage,
     UsageEvent,
 )
+from app.services.archive_retrieval import MAX_ARCHIVES, retrieve_archive_context
 from app.services.documents import (
     BACKGROUND_IMAGE_FORMATS,
     DOCUMENT_TOOL,
@@ -373,6 +374,8 @@ async def build_request(
                 MessagePart.type.in_(("text", "image", "file")),
             ).order_by(MessagePart.position, MessagePart.id)
         )).all()
+        message_order = {message.id: index for index, message in enumerate(eligible)}
+        parts.sort(key=lambda row: message_order[row[0].message_id])
         user_messages = {message.id for message in eligible if message.role == "user"}
         ready_files: dict[UUID, File] = {
             file.id: file for part, file, _ in parts
@@ -391,23 +394,33 @@ async def build_request(
             for pf in project_files:
                 if pf.id not in ready_files:
                     ready_files[pf.id] = pf
+        archive_files = dict(list({
+            file.id: file for part, file, _ in reversed(parts)
+            if file is not None and file.archive_ignored_count is not None and part.message_id in user_messages
+        }.items())[:MAX_ARCHIVES])
+        queries = defaultdict(list)
+        for part, _, _ in parts:
+            if part.message_id in user_messages and part.type == "text" and part.text_content:
+                queries[part.message_id].append(part.text_content.strip())
         if ready_files and settings is not None and settings.azure_foundry_embedding_deployment:
-            queries = defaultdict(list)
-            for part, _, _ in parts:
-                if part.message_id in user_messages and part.type == "text" and part.text_content:
-                    queries[part.message_id].append(part.text_content.strip())
             query = next((
                 " ".join(queries[message.id]) for message in reversed(eligible)
                 if any(queries[message.id])
             ), "Summarize the attached documents.")
             embedding, = await embed_texts(settings, [query[:8000]])
             sources, turn.citations = await retrieve_chunks(session, turn.user_id, ready_files, embedding)
+        if archive_files:
+            archive_query = " ".join(queries[turn.user_message_id]).strip() or "Summarize the attached ZIP files."
+            archive_sources, archive_citations = await retrieve_archive_context(
+                session, archive_files, archive_query, settings,
+            )
+            if archive_sources:
+                sources = "\n\n".join(filter(None, (archive_sources, sources)))
+                turn.citations = archive_citations + (turn.citations or [])
     user_text = "\n".join(
         part.text_content for part, _, _ in parts
         if part.message_id == turn.user_message_id and part.type == "text" and part.text_content
     )
-    message_order = {message.id: index for index, message in enumerate(eligible)}
-    parts.sort(key=lambda row: message_order[row[0].message_id])
     latest_deck = next((
         file for part, file, _ in reversed(parts)
         if file is not None and part.message_id not in user_messages
@@ -469,7 +482,7 @@ async def build_request(
                 encoded = b64encode(data).decode("ascii")
                 url = f"data:{file.mime_type};base64,{encoded}"
                 content[part.message_id].append(ImagePart(url=url))
-            elif file.rag_status == "ready":
+            elif file.rag_status == "ready" or file.archive_ignored_count is not None:
                 content[part.message_id].append(TextPart(text=f"[Attachment: {file.original_name}]"))
             elif extracted is not None:
                 text = f"[Attachment: {file.original_name}]\n{extracted}"

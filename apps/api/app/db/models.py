@@ -6,7 +6,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, synonym
 
 
@@ -140,8 +140,26 @@ class File(Base):
     rag_status: Mapped[str] = mapped_column(sa.String(), server_default="skipped")
     rag_chunk_count: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
     extracted_text_status: Mapped[str] = mapped_column(sa.String(), server_default="pending")
+    archive_ignored_count: Mapped[int | None] = mapped_column(sa.Integer())
     project_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     deleted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
+class ArchiveEntry(Base):
+    __tablename__ = "archive_entries"
+    __table_args__ = (
+        sa.UniqueConstraint("file_id", "path", name="uq_archive_entries_file_path"),
+        sa.Index("ix_archive_entries_search_vector", "search_vector", postgresql_using="gin"),
+    )
+
+    file_id: Mapped[UUID] = mapped_column(sa.ForeignKey("files.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(sa.String(512))
+    size_bytes: Mapped[int] = mapped_column(sa.Integer())
+    text_content: Mapped[str] = mapped_column(sa.Text())
+    search_vector: Mapped[str | None] = mapped_column(
+        TSVECTOR(), sa.Computed("to_tsvector('simple', left(text_content, 65536))", persisted=True),
+    )
+    selected: Mapped[bool] = mapped_column(sa.Boolean(), server_default=sa.true())
 
 
 class DocumentChunk(Base):

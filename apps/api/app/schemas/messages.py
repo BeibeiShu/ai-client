@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class MessagePartRead(BaseModel):
@@ -28,6 +28,7 @@ class Citation(BaseModel):
     chunk_index: int
     snippet: str
     score: float
+    path: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class WebCitation(BaseModel):

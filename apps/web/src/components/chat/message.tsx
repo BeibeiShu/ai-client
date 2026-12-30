@@ -10,6 +10,7 @@ import rehypeHighlight from "rehype-highlight";
 import type { ElementContent } from "hast";
 
 import { remarkCleanEmptyCitations } from "@/components/chat/markdown-citations";
+import { citationKeys } from "@/components/chat/citation-keys";
 import { prepareMath, remarkLatexDelimiters } from "@/components/chat/markdown-math";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -211,14 +212,15 @@ export function MessageUsage({ tokens, estimatedNok, cached, prompt = false }: {
 
 export function Sources({ citations }: Pick<Message, "citations">) {
   if (!citations?.length) return null;
+  const keys = citationKeys(citations);
   return (
     <details className="chat-print-sources mt-2 text-sm">
       <summary className="w-fit cursor-pointer rounded-md px-2 py-1 font-medium text-muted-foreground hover:bg-muted">
         Sources ({citations.length})
       </summary>
       <ul className="mt-2 space-y-2">
-        {citations.map((citation) => (
-          <li key={"url" in citation ? citation.url : `${citation.attachment_id}:${citation.chunk_index}`} className="rounded-lg border bg-muted/30 p-3">
+        {citations.map((citation, index) => (
+          <li key={keys[index]} className="rounded-lg border bg-muted/30 p-3">
             {"url" in citation ? (
               <a className="break-all font-medium underline" href={citation.url} target="_blank" rel="noopener noreferrer">
                 {citation.title}
@@ -229,6 +231,7 @@ export function Sources({ citations }: Pick<Message, "citations">) {
                   <span className="min-w-0 break-all font-medium">{citation.filename}</span>
                   {citation.page_number != null && <Badge variant="secondary">p. {citation.page_number}</Badge>}
                 </div>
+                {citation.path && <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{citation.path}</p>}
                 <p className="mt-1 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{citation.snippet}</p>
               </>
             )}
@@ -302,7 +305,7 @@ export function FileAttachment({ id, name = "Attached document", size, expires, 
         <Button size="xs" variant="outline" nativeButton={false} render={<a href={fileUrl(id) + "?download=true"} download={name} />}>
           <Download /> Download
         </Button>
-        {extension && <Button size="xs" variant="ghost" onClick={() => {
+        {extension && extension !== "zip" && <Button size="xs" variant="ghost" onClick={() => {
           setOpened(true);
           dialog.current?.showModal();
         }}><Eye /> Preview</Button>}

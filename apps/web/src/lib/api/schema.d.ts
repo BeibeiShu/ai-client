@@ -384,6 +384,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/{file_id}/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Select Archive Entries */
+        put: operations["select_archive_entries_api_v1_files__file_id__selection_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files/{file_id}/preview": {
         parameters: {
             query?: never;
@@ -626,6 +643,11 @@ export interface components {
             /** Users */
             users: components["schemas"]["AccountUsage"][];
         };
+        /** ArchiveSelection */
+        ArchiveSelection: {
+            /** Paths */
+            paths: string[];
+        };
         /** Body_upload_file_api_v1_files_post */
         Body_upload_file_api_v1_files_post: {
             /**
@@ -708,6 +730,8 @@ export interface components {
             snippet: string;
             /** Score */
             score: number;
+            /** Path */
+            path?: string | null;
         };
         /** ConversationCreate */
         ConversationCreate: {
@@ -864,7 +888,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "image" | "document";
+            kind: "image" | "document" | "archive";
             /**
              * Created At
              * Format: date-time
@@ -2108,10 +2132,46 @@ export interface operations {
             };
         };
     };
+    select_archive_entries_api_v1_files__file_id__selection_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     preview_file_api_v1_files__file_id__preview_get: {
         parameters: {
             query?: {
                 page?: number;
+                path?: string | null;
             };
             header?: never;
             path: {

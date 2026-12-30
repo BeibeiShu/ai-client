@@ -17,15 +17,24 @@ from zipfile import BadZipFile
 import pymupdf
 from docx.opc.exceptions import PackageNotFoundError
 from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from lxml.etree import XMLSyntaxError
-from pydantic import BaseModel
-from sqlalchemy import select
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import false, insert, select, update
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser, DBSession
 from app.api.errors import APIError
-from app.db.models import DocumentChunk, File, FileContent
+from app.core.config import Settings
+from app.db.models import ArchiveEntry, DocumentChunk, File, FileContent
 from app.providers.errors import ProviderError
+from app.services.archives import (
+    MAX_PATH_LENGTH,
+    ZIP_MIME,
+    ZIP_MIMES,
+    UnsafeArchive,
+    iter_members,
+)
 from app.services.document_worker import HTML_STYLE, html_stylesheet
 from app.services.documents import (
     OFFICE_MIMES,
@@ -48,6 +57,8 @@ IMAGE_TYPES = {
     ".webp": "image/webp", ".gif": "image/gif",
 }
 TEXT_EXTENSIONS = {"." + name for name in TEXT_FORMATS}
+PRIVATE_RESPONSE_HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+MAX_ENTRY_PREVIEW_CHARS = 250_000
 
 
 class FileMetadata(BaseModel):
@@ -55,7 +66,7 @@ class FileMetadata(BaseModel):
     filename: str
     mime_type: str
     size_bytes: int
-    kind: Literal["image", "document"]
+    kind: Literal["image", "document", "archive"]
     created_at: datetime
     rag_status: str
     rag_chunk_count: int
@@ -85,10 +96,22 @@ async def upload_file(
     file: UploadFile, request: Request, session: DBSession, user: CurrentUser, storage: FileStorage,
 ) -> FileMetadata:
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].replace("\x00", "")
-    mime_type, limit = upload_type(filename, (file.content_type or "").split(";", 1)[0].strip().lower())
+    supplied_mime = (file.content_type or "").split(";", 1)[0].strip().lower()
+    settings = request.app.state.settings
+    if PurePosixPath(filename).suffix.lower() == ".zip" and supplied_mime in ZIP_MIMES:
+        mime_type, limit = ZIP_MIME, settings.zip_max_upload_bytes
+    else:
+        mime_type, limit = upload_type(filename, supplied_mime)
     data = await file.read(limit + 1)
     if len(data) > limit:
         raise APIError(422, "file_too_large", "The file exceeds the upload size limit.")
+    if mime_type == ZIP_MIME:
+        try:
+            return await upload_archive(data, filename, settings, session, user, storage)
+        except UnsafeArchive as error:
+            raise APIError(422, "unsafe_archive", str(error)) from None
+        except (BadZipFile, UnicodeError):
+            raise APIError(422, "invalid_archive", "The ZIP archive could not be read.") from None
     try:
         extracted = await run_in_threadpool(extract_text, data, mime_type)
     except (DocumentError, pymupdf.FileDataError, BadZipFile, PackageNotFoundError, XMLSyntaxError, KeyError, ValueError):
@@ -109,7 +132,6 @@ async def upload_file(
             session.add(FileContent(
                 file_id=row.id, text_content=content, extractor=extractor, char_count=len(content),
             ))
-            settings = request.app.state.settings
             if (
                 settings.azure_foundry_embedding_deployment
                 and len(content) >= settings.rag_chunk_threshold_chars
@@ -143,6 +165,43 @@ async def upload_file(
     return metadata
 
 
+async def upload_archive(
+    data: bytes, filename: str, settings: Settings, session: DBSession, user: CurrentUser, storage: FileStorage,
+) -> FileMetadata:
+    members = iter_members(data, settings)
+    key = None
+    try:
+        batch = await run_in_threadpool(lambda: list(islice(members, 8)))
+        key = await run_in_threadpool(storage.save, data, filename)
+        row = File(
+            user_id=user.id, original_name=filename, mime_type=ZIP_MIME,
+            size_bytes=len(data), sha256=sha256(data).hexdigest(), storage_key=key,
+            extracted_text_status="complete", archive_ignored_count=0,
+        )
+        session.add(row)
+        await session.flush()
+        while batch:
+            accepted = [
+                {"file_id": row.id, "path": member.path, "size_bytes": member.size_bytes, "text_content": member.text}
+                for member in batch if member is not None
+            ]
+            row.archive_ignored_count += len(batch) - len(accepted)
+            if accepted:
+                await session.execute(insert(ArchiveEntry), accepted)
+            batch = await run_in_threadpool(lambda: list(islice(members, 8)))
+        await session.commit()
+    except Exception:
+        if key is not None:
+            await run_in_threadpool(storage.delete, key)
+        raise
+    finally:
+        members.close()
+    return FileMetadata(
+        id=row.id, filename=filename, mime_type=ZIP_MIME, size_bytes=len(data), kind="archive",
+        created_at=row.created_at, rag_status=row.rag_status, rag_chunk_count=row.rag_chunk_count,
+    )
+
+
 @router.get("/{file_id}/content")
 async def file_content(
     file_id: UUID, session: DBSession, user: CurrentUser, storage: FileStorage, download: bool = False,
@@ -156,7 +215,7 @@ async def file_content(
         except FileNotFoundError:
             pass
         else:
-            headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
+            headers = PRIVATE_RESPONSE_HEADERS.copy()
             if download:
                 filename = quote(row.original_name, safe="")
                 headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{filename}"
@@ -252,16 +311,77 @@ def preview_html(text: str) -> str:
     return f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{csp}">{style}' + "".join(parser.output)
 
 
+ArchivePath = Annotated[str, StringConstraints(min_length=1, max_length=MAX_PATH_LENGTH, pattern=r"^[^\x00]+$")]
+
+
+class ArchiveSelection(BaseModel):
+    paths: list[ArchivePath] = Field(max_length=2000)
+
+
+async def archive_manifest(row: File, session: DBSession) -> JSONResponse:
+    entries = (await session.execute(
+        select(ArchiveEntry.path, ArchiveEntry.size_bytes, ArchiveEntry.selected)
+        .where(ArchiveEntry.file_id == row.id).order_by(ArchiveEntry.path)
+    )).mappings().all()
+    return JSONResponse({
+        "kind": "archive",
+        "entries": [dict(entry) for entry in entries],
+        "ignored_count": row.archive_ignored_count,
+        "selected_paths": [entry.path for entry in entries if entry.selected],
+    }, headers=PRIVATE_RESPONSE_HEADERS)
+
+
+@router.put("/{file_id}/selection")
+async def select_archive_entries(
+    file_id: UUID, selection: ArchiveSelection, session: DBSession, user: CurrentUser,
+) -> JSONResponse:
+    row = await session.scalar(select(File).where(
+        File.id == file_id, File.user_id == user.id, File.deleted_at.is_(None), available_file(),
+        File.archive_ignored_count.is_not(None),
+    ).with_for_update())
+    if row is None:
+        raise APIError(404, "not_found", "Archive not found.")
+    paths = set(selection.paths)
+    if paths:
+        available_paths = set(await session.scalars(select(ArchiveEntry.path).where(
+            ArchiveEntry.file_id == file_id, ArchiveEntry.path.in_(paths),
+        )))
+        if paths != available_paths:
+            raise APIError(422, "invalid_archive_selection", "Select only paths listed in this archive.")
+    selected = ArchiveEntry.path.in_(paths) if paths else false()
+    await session.execute(update(ArchiveEntry).where(
+        ArchiveEntry.file_id == file_id, ArchiveEntry.selected.is_distinct_from(selected),
+    ).values(selected=selected))
+    response = await archive_manifest(row, session)
+    await session.commit()
+    return response
+
+
 @router.get("/{file_id}/preview")
 async def preview_file(
     file_id: UUID, session: DBSession, user: CurrentUser, storage: FileStorage,
     page: Annotated[int, Query(ge=1, le=500)] = 1,
+    path: Annotated[str | None, Query(min_length=1, max_length=MAX_PATH_LENGTH)] = None,
 ) -> Response:
     row = await session.scalar(select(File).where(
         File.id == file_id, File.user_id == user.id, File.deleted_at.is_(None), available_file(),
     ))
     if row is None:
         raise APIError(404, "not_found", "File not found.")
+    if row.archive_ignored_count is not None:
+        if path is None:
+            return await archive_manifest(row, session)
+        if "\x00" in path:
+            raise APIError(404, "not_found", "Archive entry not found.")
+        text = await session.scalar(select(ArchiveEntry.text_content).where(
+            ArchiveEntry.file_id == row.id, ArchiveEntry.path == path,
+        ))
+        if text is None:
+            raise APIError(404, "not_found", "Archive entry not found.")
+        return JSONResponse({
+            "kind": "text", "path": path, "text": text[:MAX_ENTRY_PREVIEW_CHARS],
+            "truncated": len(text) > MAX_ENTRY_PREVIEW_CHARS,
+        }, headers=PRIVATE_RESPONSE_HEADERS)
     extension = PurePosixPath(row.original_name).suffix.lower()[1:]
     if extension not in TEXT_FORMATS | OFFICE_MIMES.keys() | {"svg"}:
         raise APIError(422, "preview_unavailable", "This format does not have an inline preview.")
@@ -302,5 +422,5 @@ async def preview_file(
         raise APIError(422, "preview_unavailable", "This page could not be previewed.") from None
     return Response(
         json.dumps(preview), media_type="application/json",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        headers=PRIVATE_RESPONSE_HEADERS,
     )

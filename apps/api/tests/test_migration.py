@@ -19,6 +19,7 @@ def test_initial_migration(clean_database):
             "messages",
             "message_parts",
             "files",
+            "archive_entries",
             "file_contents",
             "document_chunks",
             "usage_logs",
@@ -36,6 +37,7 @@ def test_initial_migration(clean_database):
             "ix_message_parts_text_content_trgm"
         ]
         assert "USING hnsw (embedding vector_cosine_ops)" in indexes["ix_document_chunks_embedding"]
+        assert "USING gin (search_vector)" in indexes["ix_archive_entries_search_vector"]
 
 def test_user_theme_migration_defaults_existing_users_and_checks_values(clean_database):
     engine, config = clean_database
